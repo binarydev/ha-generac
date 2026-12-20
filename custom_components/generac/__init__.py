@@ -127,8 +127,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
     client = GeneracApiClient(session, auth)
     coordinator = GeneracDataUpdateCoordinator(hass, client=client, config_entry=entry)
+    expected_pem = pem_str
 
-    def _persist_credentials(new_data: dict) -> None:
+    def _is_coordinator_active() -> bool:
+        if (
+            coordinator.is_shutdown
+            or hass.config_entries.async_get_entry(entry.entry_id) is not entry
+        ):
+            return False
+        if coordinator.reload_signature is not None:
+            return hass.data.get(DOMAIN, {}).get(entry.entry_id) is coordinator
+        return True
+
+    def _persist_credentials(new_data: dict) -> bool:
+        if not _is_coordinator_active():
+            _LOGGER.debug(
+                "Skipping credential persistence for unloaded/replaced Generac entry %s",
+                entry.entry_id,
+            )
+            return False
+        if entry.data.get(CONF_DPOP_PEM) != expected_pem:
+            _LOGGER.debug(
+                "Skipping credential persistence for Generac entry %s: DPoP key changed",
+                entry.entry_id,
+            )
+            return False
         if coordinator.reload_signature is not None:
             coordinator.persisted_credentials = (
                 new_data.get(CONF_REFRESH_TOKEN),
@@ -137,8 +160,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             coordinator.pending_credential_updates += 1
             if not hass.config_entries.async_update_entry(entry, data=new_data):
                 coordinator.pending_credential_updates -= 1
+                return False
         else:
             hass.config_entries.async_update_entry(entry, data=new_data)
+        return True
 
     async def _persist_rt(new_rt: str) -> None:
         _persist_credentials({**entry.data, CONF_REFRESH_TOKEN: new_rt})
@@ -149,14 +174,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if password:
 
         async def _persist_relogin(fresh: GeneracAuth) -> None:
-            _persist_credentials(
+            nonlocal expected_pem
+            if _persist_credentials(
                 {
                     **entry.data,
                     CONF_REFRESH_TOKEN: fresh.refresh_token,
                     CONF_DPOP_PEM: fresh.pem_str,
                     CONF_TOKEN_ISSUED_AT: time.time(),
                 }
-            )
+            ):
+                expected_pem = fresh.pem_str
 
         auth.enable_auto_relogin(password, _persist_relogin)
     try:
@@ -190,7 +217,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if enabled_platforms:
         await hass.config_entries.async_forward_entry_setups(entry, enabled_platforms)
     coordinator.reload_signature = _reload_signature(entry)
-    entry.async_on_unload(entry.add_update_listener(async_reload_entry))
+
+    async def _update_listener(hass: HomeAssistant, updated_entry: ConfigEntry) -> None:
+        if hass.data.get(DOMAIN, {}).get(updated_entry.entry_id) is not coordinator:
+            _LOGGER.debug(
+                "Ignoring stale update listener for already-reloaded Generac entry %s",
+                updated_entry.entry_id,
+            )
+            return
+        await async_reload_entry(hass, updated_entry)
+
+    entry.async_on_unload(entry.add_update_listener(_update_listener))
     if not hass.services.has_service(DOMAIN, SERVICE_BOOST_POLLING):
         hass.services.async_register(
             DOMAIN,
@@ -217,9 +254,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         else True
     )
     if unloaded:
+        if isinstance(coordinator, GeneracDataUpdateCoordinator):
+            await coordinator.async_shutdown()
         # Defensive default: if a previous reload already popped the
         # coordinator (e.g. mid-reconfigure race), don't KeyError.
-        hass.data[DOMAIN].pop(entry.entry_id, None)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         if not any(
             isinstance(v, GeneracDataUpdateCoordinator)
             for v in hass.data.get(DOMAIN, {}).values()
@@ -244,8 +283,22 @@ async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         _LOGGER.debug("Config entry updated (credentials only); skipping reload")
         return
     if coordinator is not None:
+        if coordinator.reload_in_progress:
+            _LOGGER.debug(
+                "Reload already in progress for Generac entry %s; skipping duplicate",
+                entry.entry_id,
+            )
+            return
         coordinator.pending_credential_updates = 0
-    await hass.config_entries.async_reload(entry.entry_id)
+        coordinator.reload_in_progress = True
+    try:
+        await hass.config_entries.async_reload(entry.entry_id)
+    finally:
+        if (
+            coordinator is not None
+            and hass.data.get(DOMAIN, {}).get(entry.entry_id) is coordinator
+        ):
+            coordinator.reload_in_progress = False
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

@@ -1,8 +1,10 @@
 """Test generac setup process."""
+import asyncio
 import json
 import re
 from pathlib import Path
 from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
@@ -27,6 +29,7 @@ from custom_components.generac.coordinator import GeneracDataUpdateCoordinator
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers import service as ha_service
 from homeassistant.util.yaml import load_yaml_dict
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -624,3 +627,365 @@ def test_translations_parity_and_options_coverage():
             assert _placeholders(locale_flat[key]) == _placeholders(
                 en_text
             ), f"{path.name}:{key}"
+
+
+async def test_client_session_reuses_ha_shared_session_and_survives_reload(
+    hass: HomeAssistant, bypass_get_data
+):
+    """Integration uses HA's shared ClientSession so reloads/unloads never close it."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="shared_session_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    shared_session = aiohttp_client.async_get_clientsession(hass)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    assert coordinator.api._session is shared_session
+    assert coordinator.api._auth._session is shared_session
+    assert not shared_session.closed
+
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    new_coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    assert new_coordinator is not coordinator
+    assert coordinator.is_shutdown is True
+    assert new_coordinator.api._session is shared_session
+    assert not shared_session.closed
+
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert new_coordinator.is_shutdown is True
+    assert not shared_session.closed
+
+
+async def test_in_flight_poll_survives_reload_without_session_closed(
+    hass: HomeAssistant, bypass_get_data
+):
+    """An in-flight API poll does not hit Session is closed when an entry reloads."""
+    from custom_components.generac.const import ALLOWED_DEVICES
+
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="inflight_reload_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    old_coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    session = old_coordinator.api._session
+    old_coordinator.api._auth.ensure_access_token = AsyncMock(return_value="at-live")
+
+    details_entered = asyncio.Event()
+    resume_details = asyncio.Event()
+
+    def _make_response(payload):
+        resp = AsyncMock(status=200)
+        resp.json = AsyncMock(return_value=payload)
+        return resp
+
+    def _guarded_get(url, **kwargs):
+        if session.closed:
+            raise RuntimeError("Session is closed")
+        cm = MagicMock()
+        if url.endswith("/Apparatus/list"):
+
+            async def _enter_list():
+                return _make_response(
+                    [
+                        {
+                            "apparatusId": 1,
+                            "name": "Home Gen",
+                            "type": ALLOWED_DEVICES[0],
+                        }
+                    ]
+                )
+
+            cm.__aenter__ = AsyncMock(side_effect=_enter_list)
+        else:
+
+            async def _enter_details():
+                details_entered.set()
+                await resume_details.wait()
+                if session.closed:
+                    raise RuntimeError("Session is closed")
+                return _make_response({"name": "Home Gen", "apparatusStatus": 1})
+
+            cm.__aenter__ = AsyncMock(side_effect=_enter_details)
+        cm.__aexit__ = AsyncMock(return_value=None)
+        return cm
+
+    with patch.object(session, "get", side_effect=_guarded_get):
+        poll_task = asyncio.create_task(old_coordinator.api.get_device_data())
+        try:
+            await details_entered.wait()
+
+            # Reload entry via options update while the old poll is suspended mid-flight.
+            hass.config_entries.async_update_entry(
+                config_entry, options={"scan_interval": 300}
+            )
+            await hass.async_block_till_done()
+            assert old_coordinator.is_shutdown is True
+            assert hass.data[DOMAIN][config_entry.entry_id] is not old_coordinator
+            assert not session.closed
+        finally:
+            resume_details.set()
+        items = await poll_task
+
+    assert "1" in items
+    assert items["1"].apparatus.name == "Home Gen"
+
+
+async def test_stale_persist_rt_ignored_after_unload_and_on_dpop_change(
+    hass: HomeAssistant, bypass_get_data
+):
+    """Stale _persist_rt callbacks skip no-op writes, DPoP key swaps, and post-unload calls."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="stale_rt_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    old_persist_rt = coordinator.api._auth._rt_persist_cb
+    initial_rt = config_entry.data[CONF_REFRESH_TOKEN]
+
+    # 1. No-op update (identical RT) decrements pending counter cleanly without reload.
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as mock_reload:
+        await old_persist_rt(initial_rt)
+        await hass.async_block_till_done()
+    assert coordinator.pending_credential_updates == 0
+    mock_reload.assert_not_called()
+
+    # 2. Pre-unload DPoP key swap (simulating reauth writing fresh credentials before
+    #    reload runs): old _persist_rt must NOT pair its stale RT with the new DPoP key.
+    reauth_pem = DPoPKey.generate().to_pem_str()
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as mock_reload:
+        hass.config_entries.async_update_entry(
+            config_entry,
+            data={
+                **config_entry.data,
+                CONF_REFRESH_TOKEN: "reauth-rt",
+                CONF_DPOP_PEM: reauth_pem,
+            },
+        )
+        # Invoke stale callback BEFORE the reload task runs.
+        await old_persist_rt("stale-rotated-rt")
+        await hass.async_block_till_done()
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "reauth-rt"
+    assert config_entry.data[CONF_DPOP_PEM] == reauth_pem
+    mock_reload.assert_awaited_once_with(config_entry.entry_id)
+
+    # 3. Post-unload: old _persist_rt bails out via _is_coordinator_active().
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    await old_persist_rt("post-unload-rt")
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "reauth-rt"
+
+
+async def test_auto_relogin_updates_expected_pem_and_rejects_stale_relogin(
+    hass: HomeAssistant, bypass_get_data
+):
+    """Auto-relogin updates expected_pem on success and skips stale pre/post-unload writes."""
+    data = {**_make_mock_config(), CONF_PASSWORD: "secret"}
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=data, entry_id="relogin_guard_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    session = coordinator.api._session
+    old_relogin_cb = coordinator.api._auth._relogin_cb
+    old_rt_cb = coordinator.api._auth._rt_persist_cb
+
+    # 1. Legitimate auto-relogin persists new key and updates expected_pem so a
+    #    subsequent RT rotation bound to that new key still persists cleanly.
+    fresh_1 = GeneracAuth(
+        session, "relogin-rt-1", DPoPKey.generate(), email="user@example.com"
+    )
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as mock_reload:
+        await old_relogin_cb(fresh_1)
+        await hass.async_block_till_done()
+        await old_rt_cb("rotated-after-relogin")
+        await hass.async_block_till_done()
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "rotated-after-relogin"
+    assert config_entry.data[CONF_DPOP_PEM] == fresh_1.pem_str
+    mock_reload.assert_not_called()
+
+    # 2. Pre-unload external reauth replaces DPoP PEM: stale relogin must not clobber it.
+    reauth_pem = DPoPKey.generate().to_pem_str()
+    stale_fresh = GeneracAuth(
+        session, "stale-relogin-rt", DPoPKey.generate(), email="user@example.com"
+    )
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as mock_reload:
+        hass.config_entries.async_update_entry(
+            config_entry,
+            data={
+                **config_entry.data,
+                CONF_REFRESH_TOKEN: "reauth-rt",
+                CONF_DPOP_PEM: reauth_pem,
+            },
+        )
+        await old_relogin_cb(stale_fresh)
+        await hass.async_block_till_done()
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "reauth-rt"
+    assert config_entry.data[CONF_DPOP_PEM] == reauth_pem
+    mock_reload.assert_awaited_once_with(config_entry.entry_id)
+
+    # 3. Post-unload: stale relogin bails out without mutating entry data.
+    assert await hass.config_entries.async_unload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    await old_relogin_cb(stale_fresh)
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "reauth-rt"
+    assert config_entry.data[CONF_DPOP_PEM] == reauth_pem
+
+
+async def test_concurrent_reload_deduplicates_while_reload_in_progress(
+    hass: HomeAssistant, bypass_get_data
+):
+    """A duplicate async_reload_entry call while a reload is in flight is skipped."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="reload_dedup_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_reload = hass.config_entries.async_reload
+
+    async def _slow_reload(entry_id: str) -> bool:
+        entered.set()
+        await release.wait()
+        return await real_reload(entry_id)
+
+    with patch.object(
+        hass.config_entries, "async_reload", side_effect=_slow_reload
+    ) as mock_reload:
+        task1 = hass.async_create_task(async_reload_entry(hass, config_entry))
+        await entered.wait()
+        assert coordinator.reload_in_progress is True
+
+        # Second concurrent call deterministically hits reload_in_progress guard.
+        await async_reload_entry(hass, config_entry)
+        release.set()
+        await task1
+
+    mock_reload.assert_awaited_once_with(config_entry.entry_id)
+    assert hass.data[DOMAIN][config_entry.entry_id] is not coordinator
+
+
+async def test_stale_update_listener_ignored_after_coordinator_replaced(
+    hass: HomeAssistant, bypass_get_data
+):
+    """A queued update listener from a replaced setup is a no-op."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="stale_listener_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    stale_listener = config_entry.update_listeners[-1]
+    old_coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][config_entry.entry_id] is not old_coordinator
+
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as mock_reload:
+        await stale_listener(hass, config_entry)
+    mock_reload.assert_not_called()
+
+
+async def test_failed_reload_resets_reload_in_progress_for_subsequent_reload(
+    hass: HomeAssistant, bypass_get_data
+):
+    """When reload fails without replacing coordinator, reload_in_progress resets."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="failed_reload_reset_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    old_coordinator = hass.data[DOMAIN][config_entry.entry_id]
+
+    with patch.object(
+        hass.config_entries,
+        "async_reload",
+        AsyncMock(side_effect=RuntimeError("transient reload failure")),
+    ), pytest.raises(RuntimeError, match="transient reload failure"):
+        await async_reload_entry(hass, config_entry)
+    assert hass.data[DOMAIN][config_entry.entry_id] is old_coordinator
+    assert old_coordinator.reload_in_progress is False
+
+    # Subsequent reload succeeds now that reload_in_progress was reset.
+    await async_reload_entry(hass, config_entry)
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][config_entry.entry_id] is not old_coordinator
+
+
+async def test_background_persist_coalesced_with_options_update_reloads_once(
+    hass: HomeAssistant, bypass_get_data
+):
+    """Background RT rotation coalesced with an options update triggers one reload."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="coalesced_reload_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    with patch.object(
+        hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+    ) as mock_reload:
+        await coordinator.api._auth._rt_persist_cb("rotated-rt")
+        hass.config_entries.async_update_entry(
+            config_entry, options={"scan_interval": 300}
+        )
+        await hass.async_block_till_done()
+
+    mock_reload.assert_called_once_with(config_entry.entry_id)
+    assert config_entry.data[CONF_REFRESH_TOKEN] == "rotated-rt"
+    assert config_entry.options["scan_interval"] == 300
+
+
+async def test_unload_entry_missing_domain_key_does_not_keyerror(hass: HomeAssistant):
+    """Unloading when hass.data has no DOMAIN key completes cleanly without KeyError."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="missing_domain_test"
+    )
+    config_entry.add_to_hass(hass)
+    hass.data.pop(DOMAIN, None)
+
+    with patch(
+        "homeassistant.config_entries.ConfigEntries.async_unload_platforms",
+        return_value=True,
+    ):
+        assert await async_unload_entry(hass, config_entry) is True
