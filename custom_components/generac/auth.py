@@ -5,20 +5,21 @@ This module owns the iOS-app-equivalent auth flow:
 * Email + password universal-login against `auth.ecobee.com` (Auth0 tenant
   shared with the ecobee mobile apps).
 * PKCE + DPoP-bound authorization code exchange.
-* Refresh-token rotation off — the same RT is reused for every refresh
-  as long as we keep proving possession of the original DPoP key.
+* Refresh-token rotation — Auth0 rotates the refresh token on refresh in
+  production; each new RT remains bound to the original DPoP key and is
+  persisted back to the ConfigEntry without reloading the entry.
 
 The DPoP private key is therefore part of the credential and must be
 persisted alongside the refresh token. We expose the key as a PEM string
 so it can live in the ConfigEntry's normal `data` dict.
 
-Refresh tokens for this client are NOT rotated by Auth0 (verified
-empirically with multiple successive refreshes), but they DO have an
-absolute lifetime of ~90 days from login (observed in production: the
-token endpoint returns `invalid_grant` 90 days after login even though
-it was refreshed every 2 h). Refreshing does not extend it; only a new
-login does. When the user opts in to storing their password, the RT
-expiry is handled by a silent re-login (see `enable_auto_relogin`).
+Even with refresh-token rotation enabled, refresh tokens for this client
+also have an absolute lifetime of ~90 days from login (observed in
+production: the token endpoint returns `invalid_grant` 90 days after login
+even though it was refreshed every 2 h). Refreshing does not extend the
+absolute lifetime; only a new login does. When the user opts in to storing
+their password, the RT expiry is handled by a silent re-login (see
+`enable_auto_relogin`).
 """
 from __future__ import annotations
 
@@ -690,8 +691,19 @@ class GeneracLoginFlow:
         # Dedicated cookie-jar session for the universal-login dance. See
         # GeneracAuth.login's docstring for why this must stay isolated
         # from the shared session. We own it and close it in aclose().
+        # Reuse the caller's open connector (without owning it) when available
+        # so we inherit HA's pre-built SSL context / DNS resolver instead of
+        # running blocking SSL cert loads on the event loop.
+        connector = getattr(api_session, "connector", None)
+        session_kwargs: dict = {
+            "cookie_jar": aiohttp.CookieJar(unsafe=True),
+            "timeout": REQUEST_TIMEOUT,
+        }
+        if isinstance(connector, aiohttp.BaseConnector) and not connector.closed:
+            session_kwargs["connector"] = connector
+            session_kwargs["connector_owner"] = False
         self._login_session: Optional[aiohttp.ClientSession] = aiohttp.ClientSession(
-            cookie_jar=aiohttp.CookieJar(unsafe=True), timeout=REQUEST_TIMEOUT
+            **session_kwargs
         )
         # Populated when a code challenge pauses the flow.
         self._mfa_type: Optional[str] = None
@@ -1125,8 +1137,8 @@ class GeneracAuth:
                 payload.get("scope"),
                 payload.get("token_type"),
             )
-            # Auth0 rotation is OFF for this client, but be defensive: if
-            # the server ever does rotate, capture the new RT.
+            # Capture and persist rotated refresh tokens (Auth0 rotates the RT
+            # in production while keeping it bound to the same DPoP key).
             new_rt = payload.get("refresh_token")
             if new_rt and new_rt != self._refresh_token:
                 self._refresh_token = new_rt
