@@ -374,6 +374,7 @@ async def test_conditional_vpp_and_subscription_entities_register(hass: HomeAssi
     entry.add_to_hass(hass)
 
     gen = _generator()
+    gen.apparatusDetail.apparatusStatus = 5
     gen.apparatusDetail.eCodeLabel = "E1505"
     gen.apparatusDetail.enrolledInVpp = True
     gen.apparatusDetail.hasActiveVppEvent = True
@@ -419,6 +420,40 @@ async def test_conditional_vpp_and_subscription_entities_register(hass: HomeAssi
         ).state
         == "E1505"
     )
+
+
+async def test_error_code_run_log_code_suppressed_in_registry(hass: HomeAssistant):
+    """Run-log code 42 on a Ready generator registers error_code as unknown."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    gen = _generator()
+    gen.apparatusDetail.apparatusStatus = 1
+    gen.apparatusDetail.eCodeLabel = "42"
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        return_value={GENERATOR_ID: gen},
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    by_unique_id = {
+        e.unique_id: e for e in er.async_entries_for_config_entry(registry, ENTRY_ID)
+    }
+    error_code_entry = by_unique_id[_unique_id(GENERATOR_ID, "error_code")]
+    assert error_code_entry.entity_id == "sensor.generator_error_code"
+    assert hass.states.get(error_code_entry.entity_id).state == "unknown"
 
 
 def test_every_entity_class_declares_its_own_stable_key():

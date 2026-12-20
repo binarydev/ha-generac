@@ -95,7 +95,7 @@ You can also trigger fast polling manually (for example, from an automation trig
 ### Telemetry, Long-Term Statistics & Diagnostics
 
 - **Long-Term Statistics (LTS)**: Operational numeric sensors expose Home Assistant `state_class` (`total_increasing` on `run_time` and `protection_time`; `measurement` on `battery_voltage`, `exercise_minutes`, `outdoor_temperature`, `capacity`, `fuel_level`, `remaining_fuel`, `estimated_runtime`, `signal_strength`, `device_battery_level`, and `hours_until_service`) for history graphs and long-term recorder statistics.
-- **Fault, VPP & Subscription Telemetry**: Generators expose active fault codes via `Error Code` (`error_code`), and—when present in the MobileLink payload—Virtual Power Plant status (`enrolled_in_vpp`, `active_vpp_event`) and subscription billing alerts (`subscription_dunning`).
+- **Fault, VPP & Subscription Telemetry**: Generators expose active fault and warning codes via `Error Code` (`error_code`)—suppressing normal operational run-log event codes (such as `42` / `46`) and lingering cleared codes while the generator is healthy—and, when present in the MobileLink payload, Virtual Power Plant status (`enrolled_in_vpp`, `active_vpp_event`) and subscription billing alerts (`subscription_dunning`).
 - **Diagnostic Categorization**: Static metadata and diagnostic entities (serial/model/panel ID, device SSID/type, address, dealer contact info, activation/last-seen/connection timestamps, fuel type, tank orientation, signal strength, VPP enrollment, and subscription billing alert) are grouped under Home Assistant's **Diagnostic** entity category to keep primary dashboards uncluttered.
 
 ### Readiness Tracking, Maintenance Timer & Repairs Alerts
