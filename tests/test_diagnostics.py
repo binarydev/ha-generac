@@ -87,3 +87,29 @@ async def test_diagnostics_before_entry_is_loaded(hass):
         "status": "not_loaded",
         "data": {},
     }
+
+
+async def test_diagnostics_preserves_raw_ecode_label(hass):
+    """Raw eCodeLabel values (such as run-log code '42') stay unredacted for debugging."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "12345": Item(
+            apparatus=Apparatus(
+                apparatusId=12345,
+                serialNumber="SN-RAW-ECODE",
+            ),
+            apparatusDetail=ApparatusDetail(
+                apparatusStatus=1,
+                eCodeLabel="42",
+                showWarning=False,
+            ),
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "test_entry_id"
+    hass.data = {"generac": {"test_entry_id": coordinator}}
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert diagnostics["data"]["device_0"]["apparatus"]["serialNumber"] == "REDACTED"
+    assert diagnostics["data"]["device_0"]["apparatusDetail"]["eCodeLabel"] == "42"
