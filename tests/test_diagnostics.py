@@ -113,3 +113,40 @@ async def test_diagnostics_preserves_raw_ecode_label(hass):
 
     assert diagnostics["data"]["device_0"]["apparatus"]["serialNumber"] == "REDACTED"
     assert diagnostics["data"]["device_0"]["apparatusDetail"]["eCodeLabel"] == "42"
+
+
+async def test_diagnostics_preserves_generator_fuel_properties(hass):
+    """Generator fuel properties (types 74 and 88) stay unredacted while PII is redacted."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "12345": Item(
+            apparatus=Apparatus(
+                apparatusId=12345,
+                serialNumber="SN-DIESEL-1",
+            ),
+            apparatusDetail=ApparatusDetail(
+                apparatusId=12345,
+                properties=[
+                    ApparatusDetail.Property(name="Fuel Level", value="73", type=74),
+                    ApparatusDetail.Property(name="Fuel Type", value="2", type=88),
+                ],
+                tuProperties=[],
+            ),
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "test_entry_id"
+    hass.data = {"generac": {"test_entry_id": coordinator}}
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    device = diagnostics["data"]["device_0"]
+    assert device["apparatus"]["apparatusId"] == "REDACTED"
+    assert device["apparatus"]["serialNumber"] == "REDACTED"
+    assert device["apparatusDetail"]["apparatusId"] == "REDACTED"
+    assert device["apparatusDetail"]["properties"] == [
+        {"name": "Fuel Level", "value": "73", "type": 74},
+        {"name": "Fuel Type", "value": "2", "type": 88},
+    ]
+    assert "SN-DIESEL-1" not in str(diagnostics)
+    assert "12345" not in str(diagnostics)
