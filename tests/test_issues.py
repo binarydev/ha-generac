@@ -60,6 +60,7 @@ def _make_generator(
     status: int = 1,
     battery_voltage: float | str | None = 13.4,
     run_time: float | str | None = 120.0,
+    exercise_minutes: float | str | None = None,
     has_maintenance_alert: bool = False,
     is_dunning: bool | None = None,
 ) -> Item:
@@ -73,6 +74,12 @@ def _make_generator(
     if run_time is not None:
         props.append(
             ApparatusDetail.Property(name="Run Hours", value=run_time, type=71)
+        )
+    if exercise_minutes is not None:
+        props.append(
+            ApparatusDetail.Property(
+                name="Exercise Duration", value=exercise_minutes, type=95
+            )
         )
     subscription = (
         Subscription(type=1, status=1, isLegacy=False, isDunning=is_dunning)
@@ -204,6 +211,37 @@ async def test_missed_exercise_issue_lifecycle(hass: HomeAssistant) -> None:
     )
     async_update_device_health_issues(
         hass, entry, {"101": gen_ran}, tracker, now=t_much_later
+    )
+    assert _device_issue(hass, "missed_exercise", entry, "101") is None
+
+
+async def test_missed_exercise_issue_cleared_by_exercise_minutes_increase(
+    hass: HomeAssistant,
+) -> None:
+    """5-minute quiet test incrementing property 95 clears missed_exercise with flat run_time."""
+    entry = _entry(hass, options={CONF_EXERCISE_INTERVAL_DAYS: 16})
+    tracker = ReadinessTracker(hass, entry)
+    t0 = 1_700_000_000.0
+    gen_idle = _make_generator(status=1, run_time=9.0, exercise_minutes="60")
+
+    await tracker.async_update_from_items({"101": gen_idle}, now=t0)
+    async_update_device_health_issues(hass, entry, {"101": gen_idle}, tracker, now=t0)
+    assert _device_issue(hass, "missed_exercise", entry, "101") is None
+
+    # 17 days later without activity -> missed_exercise alert raised
+    t_late = t0 + 17 * _DAY
+    await tracker.async_update_from_items({"101": gen_idle}, now=t_late)
+    async_update_device_health_issues(
+        hass, entry, {"101": gen_idle}, tracker, now=t_late
+    )
+    assert _device_issue(hass, "missed_exercise", entry, "101") is not None
+
+    # 5-minute quiet test finishes between polls: status=Ready, run_time=9.0, prop 95 60 -> 65
+    gen_quiet_test = _make_generator(status=1, run_time=9.0, exercise_minutes="65")
+    t_after = t_late + 900
+    await tracker.async_update_from_items({"101": gen_quiet_test}, now=t_after)
+    async_update_device_health_issues(
+        hass, entry, {"101": gen_quiet_test}, tracker, now=t_after
     )
     assert _device_issue(hass, "missed_exercise", entry, "101") is None
 
