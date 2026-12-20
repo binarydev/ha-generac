@@ -43,6 +43,14 @@ def get_battery_voltage(item: Item) -> float | None:
     return safe_float(get_detail_property_value(item, 70), "battery_voltage")
 
 
+def get_exercise_minutes(item: Item) -> float | None:
+    """Extract generator exercise duration minutes (detail property 95)."""
+    val = safe_float(get_detail_property_value(item, 95), "exercise_minutes")
+    if val is None or val < 0.0:
+        return None
+    return val
+
+
 async def async_remove_readiness_store(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete persisted readiness storage when a config entry is removed."""
     entry_id = getattr(entry, "entry_id", None)
@@ -85,12 +93,16 @@ class ReadinessTracker:
                         if last_ts is None:
                             continue
                         last_rt = safe_float(rec.get("last_run_time"))
+                        last_ex_min = safe_float(rec.get("last_exercise_minutes"))
+                        if last_ex_min is not None and last_ex_min < 0.0:
+                            last_ex_min = None
                         baseline = safe_float(rec.get("service_baseline_hours"))
                         if last_rt is None and baseline == 0.0:
                             baseline = None
                         self._devices[str(dev_id)] = {
                             "last_exercise_ts": last_ts,
                             "last_run_time": last_rt,
+                            "last_exercise_minutes": last_ex_min,
                             "service_baseline_hours": baseline,
                         }
             self._loaded = True
@@ -129,12 +141,14 @@ class ReadinessTracker:
                 else ApparatusDetail()
             )
             current_run_time = get_run_time(item)
+            current_exercise_minutes = get_exercise_minutes(item)
 
             if device_id not in self._devices:
                 # Initialize baseline to current run hours once known to prevent false day-1 alarms.
                 self._devices[device_id] = {
                     "last_exercise_ts": ts,
                     "last_run_time": current_run_time,
+                    "last_exercise_minutes": current_exercise_minutes,
                     "service_baseline_hours": current_run_time,
                 }
                 changed = True
@@ -154,11 +168,29 @@ class ReadinessTracker:
                 and prev_run_time is not None
                 and prev_run_time > 0.0
             )
-            exercised = detail.apparatusStatus in _ACTIVE_APPARATUS_STATUSES or (
+            prev_exercise_minutes = record.get("last_exercise_minutes")
+            is_transient_exercise_zero_dip = (
+                current_exercise_minutes is not None
+                and current_exercise_minutes == 0.0
+                and prev_exercise_minutes is not None
+                and prev_exercise_minutes > 0.0
+            )
+            run_time_increased = (
                 not is_transient_zero_dip
                 and current_run_time is not None
                 and prev_run_time is not None
                 and current_run_time > prev_run_time
+            )
+            exercise_minutes_increased = (
+                not is_transient_exercise_zero_dip
+                and current_exercise_minutes is not None
+                and prev_exercise_minutes is not None
+                and current_exercise_minutes > prev_exercise_minutes
+            )
+            exercised = (
+                detail.apparatusStatus in _ACTIVE_APPARATUS_STATUSES
+                or run_time_increased
+                or exercise_minutes_increased
             )
             if exercised:
                 record["last_exercise_ts"] = ts
@@ -169,6 +201,13 @@ class ReadinessTracker:
                 and current_run_time != prev_run_time
             ):
                 record["last_run_time"] = current_run_time
+                changed = True
+            if (
+                not is_transient_exercise_zero_dip
+                and current_exercise_minutes is not None
+                and current_exercise_minutes != prev_exercise_minutes
+            ):
+                record["last_exercise_minutes"] = current_exercise_minutes
                 changed = True
 
         if changed:
@@ -247,6 +286,7 @@ class ReadinessTracker:
             self._devices[device_id] = {
                 "last_exercise_ts": ts,
                 "last_run_time": current_run_time,
+                "last_exercise_minutes": None,
                 "service_baseline_hours": baseline,
             }
         else:
