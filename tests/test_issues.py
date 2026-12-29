@@ -350,3 +350,24 @@ async def test_propane_maintenance_alert_ignored_and_bad_options_tolerated(
 
     assert _device_issue(hass, "maintenance_due", entry, "202") is None
     assert _device_issue(hass, "low_battery_voltage", entry, "101") is not None
+
+
+async def test_issues_skip_non_item_and_non_str_entry_id(
+    hass: HomeAssistant,
+) -> None:
+    """Non-Item values are skipped and non-string entry_id returns early cleanly."""
+    from types import SimpleNamespace
+
+    entry = _entry(hass, entry_id="valid_entry")
+    gen_low = _make_generator(battery_voltage="11.5")
+
+    async_update_device_health_issues(
+        hass, entry, {"bad": "not-an-item", "101": gen_low}
+    )
+    assert _device_issue(hass, "low_battery_voltage", entry, "101") is not None
+
+    bad_entry = SimpleNamespace(entry_id=None)
+    async_update_device_health_issues(hass, bad_entry, {"101": gen_low})
+    async_update_device_health_issues(hass, entry, None)
+    async_delete_all_entry_issues(hass, bad_entry)
+    assert _device_issue(hass, "low_battery_voltage", entry, "101") is not None

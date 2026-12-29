@@ -6,12 +6,14 @@ import pytest
 from custom_components.generac.const import CONF_FUEL_BURN_RATE
 from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
+from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import Item
 from custom_components.generac.models import Weather
 from custom_components.generac.sensor import ActivationDateSensor
 from custom_components.generac.sensor import AddressSensor
+from custom_components.generac.sensor import async_setup_entry
 from custom_components.generac.sensor import BatteryLevelSensor
 from custom_components.generac.sensor import BatteryVoltageSensor
 from custom_components.generac.sensor import CapacitySensor
@@ -25,6 +27,7 @@ from custom_components.generac.sensor import DeviceTypeSensor
 from custom_components.generac.sensor import ErrorCodeSensor
 from custom_components.generac.sensor import EstimatedRuntimeSensor
 from custom_components.generac.sensor import ExerciseMinutesSensor
+from custom_components.generac.sensor import format_timestamp
 from custom_components.generac.sensor import FuelLevelSensor
 from custom_components.generac.sensor import FuelTypeSensor
 from custom_components.generac.sensor import HoursUntilServiceSensor
@@ -47,6 +50,7 @@ from custom_components.generac.utils import get_active_error_code
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.sensor.const import SensorStateClass
 from homeassistant.const import EntityCategory
+from homeassistant.const import UnitOfTemperature
 from homeassistant.const import UnitOfTime
 from homeassistant.const import UnitOfVolume
 
@@ -952,3 +956,127 @@ async def test_fuel_level_icon_and_value_preserve_device_type_when_item_empty(ha
     propane_sensor.item = _EMPTY_ITEM
     assert propane_sensor.icon == "mdi:propane-tank"
     assert propane_sensor.native_value is None
+
+
+async def test_sensor_async_setup_entry(hass):
+    """async_setup_entry registers all applicable sensors for each coordinator item."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "1": get_mock_item(
+            DEVICE_TYPE_GENERATOR,
+            1,
+            outdoor_temperature=70.0,
+            outdoor_temperature_unit="F",
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    hass.data[DOMAIN] = {"entry1": coordinator}
+
+    added = []
+    await async_setup_entry(hass, entry, added.extend)
+
+    added_types = {type(entity) for entity in added}
+    assert StatusSensor in added_types
+    assert OutdoorTemperatureSensor in added_types
+
+
+def test_sensors_unknown_device_type_returns_empty():
+    """Unknown apparatus types without optional properties yield an empty sensor list."""
+    unknown = Item(apparatus=Apparatus(type=99), apparatusDetail=ApparatusDetail())
+    assert sensors(unknown) == []
+
+
+def test_format_timestamp_with_microseconds():
+    """Timestamps containing fractional seconds parse cleanly."""
+    ts = format_timestamp("2026-01-01T12:34:56.123456+00:00")
+    assert ts.isoformat() == "2026-01-01T12:34:56.123456+00:00"
+
+
+def test_status_sensor_edge_cases():
+    """StatusSensor handles None/out-of-range generator statuses and missing propane prop 3."""
+    coordinator = MagicMock()
+    entry = MagicMock()
+
+    for bad_status in (None, 0, 99):
+        gen = get_mock_item(DEVICE_TYPE_GENERATOR, bad_status)
+        assert StatusSensor(coordinator, entry, "12345", gen).native_value == "Offline"
+
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
+    propane.apparatus.properties = None
+    assert StatusSensor(coordinator, entry, "67890", propane).native_value is None
+
+
+@pytest.mark.parametrize(
+    ("raw_device_type", "expected"),
+    [
+        ("wifi", "Wifi"),
+        ("eth", "Ethernet"),
+        ("lte", "MobileData"),
+        ("cdma", "MobileData"),
+        ("lte-tankutility-v2", "lte-tankutility-v2"),
+        ("satellite", "Unknown"),
+        (None, "Unknown"),
+    ],
+)
+def test_device_type_sensor_variants(raw_device_type, expected):
+    """DeviceTypeSensor maps every known transport string and defaults to Unknown."""
+    item = get_mock_item(DEVICE_TYPE_GENERATOR, 1, device_type_str=raw_device_type)
+    sensor = DeviceTypeSensor(MagicMock(), MagicMock(), "12345", item)
+    assert sensor.native_value == expected
+
+
+def test_timestamp_sensors_return_none_when_missing():
+    """Timestamp sensors return None when the API omits their timestamp fields."""
+    entry = MagicMock()
+    gen = get_mock_item(
+        DEVICE_TYPE_GENERATOR,
+        1,
+        activation_date=None,
+        last_seen=None,
+        connection_time=None,
+    )
+    assert ActivationDateSensor(MagicMock(), entry, "1", gen).native_value is None
+    assert LastSeenSensor(MagicMock(), entry, "1", gen).native_value is None
+    assert ConnectionTimeSensor(MagicMock(), entry, "1", gen).native_value is None
+
+    propane = Item(
+        apparatus=Apparatus(apparatusId=2, type=DEVICE_TYPE_PROPANE_MONITOR),
+        apparatusDetail=ApparatusDetail(apparatusId=2, tuProperties=[]),
+    )
+    assert LastReadingDateSensor(MagicMock(), entry, "2", propane).native_value is None
+
+
+def test_outdoor_temperature_sensor_unit_fallbacks():
+    """OutdoorTemperatureSensor defaults to Celsius when weather/unit missing or C."""
+    entry = MagicMock()
+    cases = [
+        Item(
+            apparatus=Apparatus(type=DEVICE_TYPE_GENERATOR),
+            apparatusDetail=ApparatusDetail(weather=None),
+        ),
+        Item(
+            apparatus=Apparatus(type=DEVICE_TYPE_GENERATOR),
+            apparatusDetail=ApparatusDetail(
+                weather=Weather(temperature=None, iconCode=1)
+            ),
+        ),
+        Item(
+            apparatus=Apparatus(type=DEVICE_TYPE_GENERATOR),
+            apparatusDetail=ApparatusDetail(
+                weather=Weather(
+                    temperature=Weather.Temperature(value=20.0, unit=None, unitType=1),
+                    iconCode=1,
+                )
+            ),
+        ),
+        get_mock_item(
+            DEVICE_TYPE_GENERATOR,
+            1,
+            outdoor_temperature=20.0,
+            outdoor_temperature_unit="C",
+        ),
+    ]
+    for item in cases:
+        sensor = OutdoorTemperatureSensor(MagicMock(), entry, "1", item)
+        assert sensor.native_unit_of_measurement == UnitOfTemperature.CELSIUS

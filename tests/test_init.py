@@ -335,9 +335,13 @@ async def test_first_refresh_token_rotation_does_not_suppress_later_reload(
 
 
 async def test_setup_entry_installs_bundled_blueprints(
-    hass: HomeAssistant, bypass_get_data
+    hass: HomeAssistant,
+    bypass_get_data,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """Setup copies bundled automation blueprints into HA config blueprints dir."""
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
     config_entry = MockConfigEntry(
         domain=DOMAIN, data=_make_mock_config(), entry_id="bp_setup_test"
     )
@@ -347,6 +351,7 @@ async def test_setup_entry_installs_bundled_blueprints(
     await hass.async_block_till_done()
 
     bp_dir = Path(hass.config.path("blueprints", "automation", DOMAIN))
+    assert bp_dir == tmp_path / "blueprints" / "automation" / DOMAIN
     assert sorted(p.name for p in bp_dir.glob("*.yaml")) == [
         "generac_fault_dealer_alert.yaml",
         "generac_outage_load_shedding.yaml",
@@ -989,3 +994,23 @@ async def test_unload_entry_missing_domain_key_does_not_keyerror(hass: HomeAssis
         return_value=True,
     ):
         assert await async_unload_entry(hass, config_entry) is True
+
+
+async def test_setup_entry_first_refresh_last_update_success_false(
+    hass: HomeAssistant,
+):
+    """Setup raises ConfigEntryNotReady if first refresh completes with last_update_success=False."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="first_refresh_false_test"
+    )
+    config_entry.add_to_hass(hass)
+
+    async def _fail_silently(self):
+        self.last_update_success = False
+
+    with patch.object(
+        GeneracDataUpdateCoordinator,
+        "async_config_entry_first_refresh",
+        _fail_silently,
+    ), pytest.raises(ConfigEntryNotReady):
+        await async_setup_entry(hass, config_entry)

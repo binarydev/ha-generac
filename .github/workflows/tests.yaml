@@ -85,4 +85,4 @@ jobs:
 
       - name: Run pytest
         run: |
-          pytest --maxfail=3 --disable-warnings --color=yes
+          pytest --maxfail=3 --disable-warnings --color=yes --cov=custom_components.generac --cov-report=term-missing

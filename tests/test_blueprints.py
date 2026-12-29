@@ -2,6 +2,8 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+from custom_components.generac import blueprints as blueprints_module
 from custom_components.generac.blueprints import BUNDLED_BLUEPRINTS_DIR
 from custom_components.generac.blueprints import install_bundled_blueprints
 from custom_components.generac.blueprints import list_bundled_blueprints
@@ -19,6 +21,15 @@ EXPECTED_BLUEPRINTS = {
     "generac_fault_dealer_alert.yaml",
     "generac_storm_readiness_digest.yaml",
 }
+
+
+def test_list_bundled_blueprints_returns_empty_when_dir_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Return an empty list when BUNDLED_BLUEPRINTS_DIR is not a directory."""
+    missing_dir = tmp_path / "missing_blueprints"
+    monkeypatch.setattr(blueprints_module, "BUNDLED_BLUEPRINTS_DIR", missing_dir)
+    assert list_bundled_blueprints() == []
 
 
 def test_bundled_blueprints_valid_against_ha_schema() -> None:
