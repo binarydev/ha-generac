@@ -456,6 +456,76 @@ async def test_error_code_run_log_code_suppressed_in_registry(hass: HomeAssistan
     assert hass.states.get(error_code_entry.entity_id).state == "unknown"
 
 
+async def test_diesel_generator_fuel_level_coexists_with_propane_monitor(
+    hass: HomeAssistant,
+):
+    """Diesel generator fuel_level (prop 74) coexists cleanly with propane fuel_level."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    gen = _generator()
+    gen.apparatusDetail.properties.extend(
+        [
+            ApparatusDetail.Property(name="Fuel Level", value="73", type=74),
+            ApparatusDetail.Property(name="Fuel Type", value="2", type=88),
+        ]
+    )
+    gen.apparatusDetail.tuProperties = []
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        return_value={GENERATOR_ID: gen, PROPANE_ID: _propane()},
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(registry, ENTRY_ID)
+    by_unique_id = {e.unique_id: e for e in entries}
+    assert not [e.entity_id for e in entries if e.entity_id.endswith("_2")]
+
+    gen_fuel = by_unique_id[_unique_id(GENERATOR_ID, "fuel_level")]
+    propane_fuel = by_unique_id[_unique_id(PROPANE_ID, "fuel_level")]
+    assert gen_fuel.entity_id == "sensor.generator_fuel_level"
+    assert propane_fuel.entity_id == "sensor.propane_tank_fuel_level"
+    assert (
+        gen_fuel.device_id == by_unique_id[_unique_id(GENERATOR_ID, "status")].device_id
+    )
+    assert (
+        propane_fuel.device_id
+        == by_unique_id[_unique_id(PROPANE_ID, "status")].device_id
+    )
+    assert gen_fuel.device_id != propane_fuel.device_id
+
+    gen_fuel_state = hass.states.get(gen_fuel.entity_id)
+    assert gen_fuel_state.state == "73.0"
+    assert gen_fuel_state.attributes["unit_of_measurement"] == "%"
+    assert gen_fuel_state.attributes["icon"] == "mdi:fuel"
+
+    propane_fuel_state = hass.states.get(propane_fuel.entity_id)
+    assert propane_fuel_state.state == "45.0"
+    assert propane_fuel_state.attributes["unit_of_measurement"] == "%"
+    assert propane_fuel_state.attributes["icon"] == "mdi:propane-tank"
+
+    for propane_only in (
+        "capacity",
+        "remaining_fuel",
+        "estimated_runtime",
+        "fuel_type",
+        "orientation",
+    ):
+        assert _unique_id(GENERATOR_ID, propane_only) not in by_unique_id
+
+
 def test_every_entity_class_declares_its_own_stable_key():
     """No entity class may inherit or infer its unique_id suffix."""
     from custom_components.generac import binary_sensor

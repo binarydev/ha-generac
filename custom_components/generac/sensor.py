@@ -28,6 +28,9 @@ from .utils import get_active_error_code
 from .utils import get_detail_property_value
 from .utils import safe_float as _safe_float
 
+_PROP_GENERATOR_FUEL_LEVEL = 74
+_TU_PROP_FUEL_LEVEL = 9
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
@@ -75,6 +78,8 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             SignalStrengthSensor,
             HoursUntilServiceSensor,
         ]
+        if _generator_fuel_level(item) is not None:
+            lst.append(FuelLevelSensor)
     elif item.apparatus.type == DEVICE_TYPE_PROPANE_MONITOR:
         lst = [
             StatusSensor,
@@ -143,6 +148,17 @@ def get_apparatus_property_value(item: Item, field: str):
     return None
 
 
+def _generator_fuel_level(item: Item) -> float | None:
+    """Return generator fuel level percentage (detail property 74) if valid."""
+    level = _safe_float(
+        get_detail_property_value(item, _PROP_GENERATOR_FUEL_LEVEL),
+        "fuel_level",
+    )
+    if level is None or level < 0 or level > 100:
+        return None
+    return level
+
+
 def _remaining_gallons(item: Item) -> float | None:
     """Compute remaining propane volume in gallons from tank capacity and level."""
     capacity = _safe_float(
@@ -150,7 +166,7 @@ def _remaining_gallons(item: Item) -> float | None:
         "capacity",
     )
     fuel_level = _safe_float(
-        get_prop_value(item.apparatusDetail.tuProperties, 9, None),
+        get_prop_value(item.apparatusDetail.tuProperties, _TU_PROP_FUEL_LEVEL, None),
         "fuel_level",
     )
     if capacity is None or capacity <= 0 or fuel_level is None or fuel_level < 0:
@@ -506,7 +522,7 @@ class PanelIDSensor(GeneracEntity, SensorEntity):
         return self.aparatus.panelId
 
 
-# Propane Tank Monitor-specific Sensors
+# Propane Tank Monitor and Fuel Sensors
 class CapacitySensor(GeneracEntity, SensorEntity):
     """generac Sensor class."""
 
@@ -577,18 +593,46 @@ class LastReadingDateSensor(GeneracEntity, SensorEntity):
 
 
 class FuelLevelSensor(GeneracEntity, SensorEntity):
-    """generac Sensor class."""
+    """Fuel level percentage for propane monitors and fuel-reporting generators."""
 
     entity_key = "fuel_level"
 
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_icon = "mdi:propane-tank"
-    native_unit_of_measurement = PERCENTAGE
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    def __init__(
+        self,
+        coordinator: GeneracDataUpdateCoordinator,
+        config_entry: ConfigEntry,
+        device_id: str,
+        item: Item,
+    ) -> None:
+        """Initialize the fuel level sensor and remember its device type."""
+        super().__init__(coordinator, config_entry, device_id, item)
+        self._device_type = item.apparatus.type
+
+    @property
+    def _effective_device_type(self) -> int | None:
+        """Return current apparatus type, falling back to initial type when empty."""
+        return (
+            self.aparatus.type if self.aparatus.type is not None else self._device_type
+        )
+
+    @property
+    def icon(self) -> str:
+        """Return an icon appropriate for the device type."""
+        if self._effective_device_type == DEVICE_TYPE_GENERATOR:
+            return "mdi:fuel"
+        return "mdi:propane-tank"
 
     @property
     def native_value(self):
-        """Return the state of the sensor."""
-        val = get_prop_value(self.aparatus_detail.tuProperties, 9, None)
+        """Return the fuel level percentage."""
+        if self._effective_device_type == DEVICE_TYPE_GENERATOR:
+            return _generator_fuel_level(self.item)
+        val = get_prop_value(
+            self.aparatus_detail.tuProperties, _TU_PROP_FUEL_LEVEL, None
+        )
         return _safe_float(val, "fuel_level")
 
 
