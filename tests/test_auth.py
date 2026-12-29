@@ -8,6 +8,7 @@ import time
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 
+import aiohttp
 import pytest
 from custom_components.generac.auth import _identifier_step
 from custom_components.generac.auth import _password_step
@@ -593,5 +594,39 @@ async def test_login_session_has_bounded_timeout():
     flow = GeneracLoginFlow(MagicMock(), "user@example.com", "pw")
     try:
         assert flow._login_session.timeout is REQUEST_TIMEOUT
+    finally:
+        await flow.aclose()
+
+
+async def test_login_flow_reuses_open_connector_without_closing_it():
+    """GeneracLoginFlow borrows an open connector without owning or closing it."""
+    api_session = aiohttp.ClientSession()
+    try:
+        flow = GeneracLoginFlow(api_session, "user@example.com", "pw")
+        try:
+            assert flow._login_session is not None
+            assert flow._login_session.connector is api_session.connector
+            assert flow._login_session.connector_owner is False
+        finally:
+            await flow.aclose()
+        assert flow._login_session is None
+        assert not api_session.closed
+        assert api_session.connector is not None
+        assert not api_session.connector.closed
+    finally:
+        await api_session.close()
+
+
+async def test_login_flow_falls_back_when_connector_closed():
+    """GeneracLoginFlow creates its own connector if the caller's session is closed."""
+    api_session = aiohttp.ClientSession()
+    await api_session.close()
+    flow = GeneracLoginFlow(api_session, "user@example.com", "pw")
+    try:
+        assert flow._login_session is not None
+        assert flow._login_session.connector is not api_session.connector
+        assert flow._login_session.connector_owner is True
+        assert flow._login_session.connector is not None
+        assert not flow._login_session.connector.closed
     finally:
         await flow.aclose()

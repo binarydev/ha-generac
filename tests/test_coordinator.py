@@ -1,4 +1,5 @@
 """Test the Generac data update coordinator."""
+import asyncio
 import json
 import time
 from datetime import timedelta
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import pytest
 from custom_components.generac.api import GeneracApiClient
 from custom_components.generac.api import InvalidCredentialsException
+from custom_components.generac.api import SessionExpiredException
 from custom_components.generac.auth import DPoPKey
 from custom_components.generac.auth import GeneracAuth
 from custom_components.generac.auth import InvalidGrantError
@@ -338,3 +340,119 @@ async def test_coordinator_boost_polling_lifecycle(hass):
         assert coordinator.polling_mode == "idle"
         assert coordinator.is_fast_polling is False
         assert coordinator.update_interval == timedelta(seconds=900)
+
+
+async def test_coordinator_session_expired_raises_update_failed(hass):
+    """SessionExpiredException surfaces as UpdateFailed, not ConfigEntryAuthFailed."""
+    config_entry = MagicMock()
+    config_entry.options = {}
+    client = MagicMock()
+    client.async_get_data = AsyncMock(
+        side_effect=SessionExpiredException("401 after refresh")
+    )
+    coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
+    with pytest.raises(UpdateFailed, match="API session error"):
+        await coordinator._async_update_data()
+    assert not coordinator.is_online
+
+
+async def test_coordinator_in_flight_poll_after_shutdown_skips_readiness_and_issues(
+    hass,
+):
+    """An in-flight poll completing after async_shutdown skips readiness & Repairs."""
+    config_entry = MagicMock()
+    config_entry.options = {}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_fetch():
+        entered.set()
+        await release.wait()
+        return {"g": _item(status=1)}
+
+    client = MagicMock()
+    client.async_get_data = _slow_fetch
+    coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
+    coordinator.readiness.async_load = AsyncMock()
+    coordinator.readiness.async_update_from_items = AsyncMock()
+
+    with patch(
+        "custom_components.generac.coordinator.async_update_token_expiry_issue"
+    ) as mock_token_issue, patch(
+        "custom_components.generac.coordinator.async_update_device_health_issues"
+    ) as mock_health_issues:
+        poll_task = hass.async_create_task(coordinator._async_update_data())
+        await entered.wait()
+        await coordinator.async_shutdown()
+        assert coordinator.is_shutdown is True
+        release.set()
+        result = await poll_task
+
+    assert "g" in result
+    coordinator.readiness.async_load.assert_not_awaited()
+    coordinator.readiness.async_update_from_items.assert_not_awaited()
+    mock_token_issue.assert_not_called()
+    mock_health_issues.assert_not_called()
+
+
+async def test_coordinator_shutdown_during_readiness_load_skips_writes(hass):
+    """Shutdown occurring while readiness.async_load() is awaited skips writes & issues."""
+    config_entry = MagicMock()
+    config_entry.options = {}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _slow_load():
+        entered.set()
+        await release.wait()
+
+    client = MagicMock()
+    client.async_get_data = AsyncMock(return_value={"g": _item(status=1)})
+    coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
+    coordinator.readiness.async_load = _slow_load
+    coordinator.readiness.async_update_from_items = AsyncMock()
+
+    with patch(
+        "custom_components.generac.coordinator.async_update_token_expiry_issue"
+    ) as mock_token_issue, patch(
+        "custom_components.generac.coordinator.async_update_device_health_issues"
+    ) as mock_health_issues:
+        poll_task = hass.async_create_task(coordinator._async_update_data())
+        await entered.wait()
+        await coordinator.async_shutdown()
+        release.set()
+        result = await poll_task
+
+    assert "g" in result
+    coordinator.readiness.async_update_from_items.assert_not_awaited()
+    mock_token_issue.assert_not_called()
+    mock_health_issues.assert_not_called()
+
+
+async def test_coordinator_in_flight_auth_error_after_shutdown_does_not_raise_auth_failed(
+    hass,
+):
+    """An InvalidGrantError completing after shutdown does not launch reauth."""
+    config_entry = MagicMock()
+    config_entry.options = {}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _failing_fetch():
+        entered.set()
+        await release.wait()
+        raise InvalidGrantError("revoked")
+
+    client = MagicMock()
+    client.async_get_data = _failing_fetch
+    coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
+    coordinator.data = {"existing": _item(status=1)}
+
+    poll_task = hass.async_create_task(coordinator._async_update_data())
+    await entered.wait()
+    await coordinator.async_shutdown()
+    release.set()
+    result = await poll_task
+
+    assert result == coordinator.data
+    assert not coordinator.is_online

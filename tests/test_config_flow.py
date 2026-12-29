@@ -21,6 +21,7 @@ from homeassistant import config_entries
 from homeassistant import setup
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import aiohttp_client
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 
@@ -1044,3 +1045,50 @@ async def test_options_flow_and_reconfigure_schema_bounds_and_serialization(
                 CONF_ACTIVE_SCAN_INTERVAL: 0,
             },
         )
+
+
+async def test_try_login_reuses_shared_clientsession_without_leaking(
+    hass: HomeAssistant,
+) -> None:
+    """Repeated config-flow logins reuse HA's shared ClientSession without leaks."""
+    shared_session = aiohttp_client.async_get_clientsession(hass)
+    seen_sessions = []
+
+    async def _fake_login(session, email, password):
+        seen_sessions.append(session)
+        if password != "good-pw":
+            raise InvalidCredentialsError("bad creds")
+        return _mock_auth(email=email)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        side_effect=_fake_login,
+    ), patch(
+        "homeassistant.helpers.aiohttp_client.async_create_clientsession",
+        side_effect=AssertionError("must not allocate per-attempt ClientSession"),
+    ), patch(
+        "custom_components.generac.async_setup_entry",
+        return_value=True,
+    ):
+        for bad_pw in ("wrong-1", "wrong-2"):
+            res = await hass.config_entries.flow.async_configure(
+                result["flow_id"],
+                {CONF_USERNAME: "user@example.com", CONF_PASSWORD: bad_pw},
+            )
+            assert res["type"] == "form"
+            assert res["errors"] == {"base": "auth"}
+
+        done = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "good-pw"},
+        )
+        await hass.async_block_till_done()
+
+    assert done["type"] == "create_entry"
+    assert len(seen_sessions) == 3
+    assert all(session is shared_session for session in seen_sessions)
+    assert not shared_session.closed

@@ -80,6 +80,8 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         self.reload_signature: tuple[dict, dict] | None = None
         self.persisted_credentials: tuple[str | None, str | None] | None = None
         self.pending_credential_updates: int = 0
+        self.reload_in_progress: bool = False
+        self._is_shutdown: bool = False
         self.loaded_platforms: list[str] = []
         self.readiness = ReadinessTracker(hass, config_entry)
         options = entry_options(config_entry)
@@ -99,6 +101,16 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             update_interval=timedelta(seconds=self.idle_scan_interval),
             config_entry=config_entry,
         )
+
+    @property
+    def is_shutdown(self) -> bool:
+        """Return True once the coordinator has been shut down / unloaded."""
+        return self._is_shutdown
+
+    async def async_shutdown(self) -> None:
+        """Mark the coordinator shut down and cancel scheduled refreshes."""
+        self._is_shutdown = True
+        await super().async_shutdown()
 
     def hours_since_service(self, device_id: str) -> float | None:
         """Return runtime hours elapsed since the generator's maintenance baseline."""
@@ -176,6 +188,12 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         try:
             _LOGGER.info("Polling Generac cloud for device data")
             items = await self.api.async_get_data()
+            if self._is_shutdown:
+                _LOGGER.debug(
+                    "Generac poll completed after coordinator shutdown; "
+                    "skipping post-poll updates"
+                )
+                return items
             self.is_online = items is not None
             _LOGGER.info("Generac poll OK: %d device(s)", len(items) if items else 0)
             now = time.monotonic()
@@ -186,6 +204,8 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             mode = self._compute_polling_mode(now, fleet_active)
             self._apply_polling_interval(mode)
             await self.readiness.async_load()
+            if self._is_shutdown:
+                return items
             if isinstance(items, dict):
                 await self.readiness.async_update_from_items(items)
             async_update_token_expiry_issue(self.hass, self._config_entry)
@@ -193,24 +213,26 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
                 self.hass, self._config_entry, items, self.readiness
             )
             return items
-        except (InvalidCredentialsException, InvalidGrantError) as ex:
-            # Refresh token / login no longer valid — trigger HA reauth flow.
-            _LOGGER.warning("Generac auth rejected, requesting reauth: %s", ex)
+        except Exception as ex:
             self.is_online = False
-            raise ConfigEntryAuthFailed(str(ex)) from ex
-        except SessionExpiredException as ex:
-            # 401 / non-200 from the API. Surface it loudly so it shows up
-            # in HA logs instead of silently freezing entities.
-            _LOGGER.warning("Generac API session error: %s", ex)
-            self.is_online = False
-            raise UpdateFailed(f"API session error: {ex}") from ex
-        except OSError as ex:
-            # Network timeouts and connection failures are transient and do
-            # not indicate that the saved credentials need reauthentication.
-            _LOGGER.warning("Generac cloud request temporarily failed: %s", ex)
-            self.is_online = False
-            raise UpdateFailed(str(ex)) from ex
-        except Exception as exception:
+            if self._is_shutdown:
+                _LOGGER.debug(
+                    "Ignoring Generac poll error after coordinator shutdown: %s", ex
+                )
+                return self.data
+            if isinstance(ex, (InvalidCredentialsException, InvalidGrantError)):
+                # Refresh token / login no longer valid — trigger HA reauth flow.
+                _LOGGER.warning("Generac auth rejected, requesting reauth: %s", ex)
+                raise ConfigEntryAuthFailed(str(ex)) from ex
+            if isinstance(ex, SessionExpiredException):
+                # 401 / non-200 from the API. Surface it loudly so it shows up
+                # in HA logs instead of silently freezing entities.
+                _LOGGER.warning("Generac API session error: %s", ex)
+                raise UpdateFailed(f"API session error: {ex}") from ex
+            if isinstance(ex, OSError):
+                # Network timeouts and connection failures are transient and do
+                # not indicate that the saved credentials need reauthentication.
+                _LOGGER.warning("Generac cloud request temporarily failed: %s", ex)
+                raise UpdateFailed(str(ex)) from ex
             _LOGGER.exception("Unexpected error refreshing Generac data")
-            self.is_online = False
-            raise UpdateFailed(str(exception)) from exception
+            raise UpdateFailed(str(ex)) from ex

@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from aiohttp import ClientSession
-from aiohttp import CookieJar
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
@@ -18,10 +17,8 @@ _LOGGER = logging.getLogger(__package__)
 
 
 async def async_client_session(hass: HomeAssistant) -> ClientSession:
-    """Return a new aiohttp session."""
-    return aiohttp_client.async_create_clientsession(
-        hass, cookie_jar=CookieJar(unsafe=True, quote_cookie=False)
-    )
+    """Return Home Assistant's shared aiohttp ClientSession."""
+    return aiohttp_client.async_get_clientsession(hass)
 
 
 def entry_options(entry: ConfigEntry | None) -> Mapping[str, Any]:
