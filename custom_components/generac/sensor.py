@@ -24,6 +24,7 @@ from .coordinator import GeneracDataUpdateCoordinator
 from .entity import GeneracEntity
 from .models import Item
 from .utils import entry_options
+from .utils import get_active_error_code
 from .utils import get_detail_property_value
 from .utils import safe_float as _safe_float
 
@@ -446,12 +447,8 @@ class ErrorCodeSensor(GeneracEntity, SensorEntity):
 
     @property
     def native_value(self):
-        """Return the stripped error code label if non-empty, else None."""
-        code = self.aparatus_detail.eCodeLabel
-        if not isinstance(code, str):
-            return None
-        stripped = code.strip()
-        return stripped if stripped else None
+        """Return the active error code label if a fault or warning is present."""
+        return get_active_error_code(self.aparatus_detail)
 
 
 class AddressSensor(GeneracEntity, SensorEntity):

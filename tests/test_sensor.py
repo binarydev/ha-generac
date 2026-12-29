@@ -43,6 +43,7 @@ from custom_components.generac.sensor import SignalStrengthSensor
 from custom_components.generac.sensor import StatusLabelSensor
 from custom_components.generac.sensor import StatusSensor
 from custom_components.generac.sensor import StatusTextSensor
+from custom_components.generac.utils import get_active_error_code
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.sensor.const import SensorStateClass
 from homeassistant.const import EntityCategory
@@ -643,19 +644,91 @@ def test_remaining_fuel_and_estimated_runtime():
 
 
 def test_error_code_sensor():
-    """ErrorCodeSensor strips non-empty eCodeLabel and returns None otherwise."""
+    """ErrorCodeSensor filters run-log codes (40-46) and healthy-state stale codes."""
     entry = MagicMock()
-    item = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    item = get_mock_item(DEVICE_TYPE_GENERATOR, 5)
     sensor = ErrorCodeSensor(MagicMock(), entry, "1", item)
     assert sensor.icon == "mdi:alert-octagon-outline"
     assert sensor.native_value is None
+    assert set(sensor.extra_state_attributes) == {"attribution", "id", "integration"}
 
-    item.apparatusDetail.eCodeLabel = "  E1505  "
-    assert sensor.native_value == "E1505"
+    # Active fault/warning/comm-issue states report stripped codes (incl. 0, 47, 4xxx).
+    for fault_status in (4, 5, 6):
+        item.apparatusDetail.apparatusStatus = fault_status
+        item.apparatusDetail.showWarning = False
+        for raw, expected in (
+            ("  E1505  ", "E1505"),
+            ("1505", "1505"),
+            ("2800", "2800"),
+            ("0", "0"),
+            ("47", "47"),
+            ("4201", "4201"),
+            ("4603", "4603"),
+            ("E4201", "E4201"),
+            ("UNKNOWN_CODE", "UNKNOWN_CODE"),
+        ):
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value == expected
 
+    # Active showWarning surfaces real codes even during Ready/Running/Exercising.
+    for healthy_status in (1, 2, 3):
+        item.apparatusDetail.apparatusStatus = healthy_status
+        item.apparatusDetail.showWarning = True
+        for raw, expected in (("2770", "2770"), ("  E2750  ", "E2750")):
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value == expected
+
+    # Unknown, omitted, or future unmapped statuses fail open for real fault codes.
+    item.apparatusDetail.showWarning = False
+    for unknown_status in (7, None, 99):
+        item.apparatusDetail.apparatusStatus = unknown_status
+        item.apparatusDetail.eCodeLabel = "E1505"
+        assert sensor.native_value == "E1505"
+
+    # Healthy operational states without showWarning suppress lingering/stale codes
+    # (including when hasMaintenanceAlert is True on its own).
+    for healthy_status in (1, 2, 3):
+        item.apparatusDetail.apparatusStatus = healthy_status
+        for show_warning in (False, None):
+            item.apparatusDetail.showWarning = show_warning
+            for maint_alert in (False, True):
+                item.apparatusDetail.hasMaintenanceAlert = maint_alert
+                for code in ("E1505", "2800", "42", "46", "47", "0"):
+                    item.apparatusDetail.eCodeLabel = code
+                    assert sensor.native_value is None
+
+    # Non-fault Start/Stop Run Log event codes (40-46) are suppressed in ALL states.
+    run_log_variants = (
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        " 42 ",
+        "042",
+        "0046",
+        "E42",
+        "e46",
+    )
+    for status in (1, 2, 3, 4, 5, 6, 7, None):
+        item.apparatusDetail.apparatusStatus = status
+        item.apparatusDetail.showWarning = True
+        item.apparatusDetail.hasMaintenanceAlert = True
+        for raw in run_log_variants:
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value is None
+
+    # Empty, whitespace-only, None, and non-string eCodeLabel return None.
+    item.apparatusDetail.apparatusStatus = 5
     for empty_val in ("", "   ", None, 123):
         item.apparatusDetail.eCodeLabel = empty_val
         assert sensor.native_value is None
+
+    # Direct helper None-detail guard and unchanged extra_state_attributes.
+    assert get_active_error_code(None) is None
+    assert set(sensor.extra_state_attributes) == {"attribution", "id", "integration"}
 
 
 def test_missing_properties_return_none_while_explicit_zero_preserved():
