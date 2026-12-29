@@ -23,11 +23,21 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 _DAY = 86400
 
 
-def _gen(status: int = 1, run_time: float | None = 100.0) -> Item:
+def _gen(
+    status: int = 1,
+    run_time: float | None = 100.0,
+    exercise_minutes: float | str | None = None,
+) -> Item:
     props = []
     if run_time is not None:
         props.append(
             ApparatusDetail.Property(name="Run Hours", value=run_time, type=71)
+        )
+    if exercise_minutes is not None:
+        props.append(
+            ApparatusDetail.Property(
+                name="Exercise Duration", value=exercise_minutes, type=95
+            )
         )
     return Item(
         apparatus=Apparatus(apparatusId=1, name="Gen", type=DEVICE_TYPE_GENERATOR),
@@ -67,6 +77,7 @@ async def test_first_sight_prevents_day_1_alarms_and_ignores_propane(
     assert state == {
         "last_exercise_ts": t0,
         "last_run_time": 250.0,
+        "last_exercise_minutes": None,
         "service_baseline_hours": 250.0,
     }
     assert tracker.get_device_state("2") is None
@@ -131,8 +142,12 @@ async def test_store_persistence_across_restarts_without_mutating_entry_data(
 
     tracker1 = ReadinessTracker(hass, entry)
     t0 = 1_700_000_000.0
-    await tracker1.async_update_from_items({"1": _gen(run_time=100.0)}, now=t0)
-    await tracker1.async_update_from_items({"1": _gen(run_time=120.0)}, now=t0 + 3600)
+    await tracker1.async_update_from_items(
+        {"1": _gen(run_time=100.0, exercise_minutes=60)}, now=t0
+    )
+    await tracker1.async_update_from_items(
+        {"1": _gen(run_time=120.0, exercise_minutes=65)}, now=t0 + 3600
+    )
     assert dict(entry.data) == initial_entry_data
 
     # New tracker instance loads persisted baseline and exercise timestamp from Store
@@ -141,6 +156,7 @@ async def test_store_persistence_across_restarts_without_mutating_entry_data(
     assert tracker2.get_device_state("1") == {
         "last_exercise_ts": t0 + 3600,
         "last_run_time": 120.0,
+        "last_exercise_minutes": 65.0,
         "service_baseline_hours": 100.0,
     }
     assert tracker2.hours_since_service("1") == 20.0
@@ -328,3 +344,194 @@ async def test_readiness_missing_initial_runtime_transient_zero_and_concurrent_l
     assert (
         tracker_conc.get_device_state("beta_uninit")["service_baseline_hours"] is None
     )
+
+
+async def test_exercise_detection_via_property_95_quiet_test(
+    hass: HomeAssistant,
+) -> None:
+    """5-minute quiet test incrementing property 95 updates last_exercise_ts with flat run_time."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="quiet_test_entry",
+        options={CONF_SERVICE_INTERVAL_HOURS: 100, CONF_EXERCISE_INTERVAL_DAYS: 16},
+    )
+    entry.add_to_hass(hass)
+    tracker = ReadinessTracker(hass, entry)
+    t0 = 1_700_000_000.0
+
+    # Baseline: Ready, 9.0 h run_time, 60 exercise minutes
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes="60")}, now=t0
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 60.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t0
+
+    # Day 14: 5-min quiet test finishes between 15-min polls; status=Ready, run_time stays 9.0, prop 95 -> 65
+    t14 = t0 + 14 * _DAY
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes="65")}, now=t14
+    )
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t14
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+    assert tracker.hours_since_service("1") == 0.0
+
+    # Day 16.5 (2.5 days after quiet test): must NOT trigger false missed-exercise alert
+    t16_5 = t0 + 16.5 * _DAY
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes="65")}, now=t16_5
+    )
+    assert tracker.is_missed_exercise("1", now=t16_5) is False
+
+    # Day 31 (17 days after t14 with no further increase): missed-exercise turns True
+    t31 = t14 + 17 * _DAY
+    assert tracker.is_missed_exercise("1", now=t31) is True
+
+    # Restart persistence: fresh tracker loads last_exercise_minutes=65.0 from Store,
+    # and detects an exercise that occurred during HA downtime (65 -> 70) on first poll
+    tracker2 = ReadinessTracker(hass, entry)
+    await tracker2.async_load()
+    assert tracker2.get_device_state("1")["last_exercise_minutes"] == 65.0
+    await tracker2.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=70)}, now=t31 + 900
+    )
+    assert tracker2.get_device_state("1")["last_exercise_ts"] == t31 + 900
+    assert tracker2.get_device_state("1")["last_exercise_minutes"] == 70.0
+    assert tracker2.is_missed_exercise("1", now=t31 + 900) is False
+
+
+async def test_exercise_minutes_upgrade_baseline_and_reset_edge_cases(
+    hass: HomeAssistant,
+) -> None:
+    """Verify legacy v1 upgrade, 0 baseline, malformed/negative values, zero dips, resets, and propane."""
+    from custom_components.generac.readiness import readiness_store_key
+    from homeassistant.helpers.storage import Store
+
+    t0 = 1_700_000_000.0
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="prop95_edge_entry",
+        options={CONF_EXERCISE_INTERVAL_DAYS: 16},
+    )
+    entry.add_to_hass(hass)
+
+    # 1. Legacy v1 Store without last_exercise_minutes + corrupt persisted negative value
+    await Store(hass, 1, readiness_store_key(entry.entry_id)).async_save(
+        {
+            "devices": {
+                "1": {
+                    "last_exercise_ts": t0,
+                    "last_run_time": 9.0,
+                    "service_baseline_hours": 9.0,
+                },
+                "neg_persisted": {
+                    "last_exercise_ts": t0,
+                    "last_run_time": 9.0,
+                    "last_exercise_minutes": -10,
+                    "service_baseline_hours": 9.0,
+                },
+            }
+        }
+    )
+
+    tracker = ReadinessTracker(hass, entry)
+    await tracker.async_load()
+    assert tracker.get_device_state("1")["last_exercise_minutes"] is None
+    assert tracker.get_device_state("neg_persisted")["last_exercise_minutes"] is None
+
+    # First poll after upgrade at t0 + 17 days silently captures baseline (60) without clearing overdue alert
+    t17 = t0 + 17 * _DAY
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=60)}, now=t17
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 60.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t0
+    assert tracker.is_missed_exercise("1", now=t17) is True
+
+    # Next poll with increment (60 -> 65) updates last_exercise_ts and clears missed_exercise
+    t_ex = t17 + 900
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=65)}, now=t_ex
+    )
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+    assert tracker.is_missed_exercise("1", now=t_ex) is False
+
+    # 2. Brand-new generator starting at explicit 0 detects first 5-min exercise (0 -> 5)
+    await tracker.async_update_from_items(
+        {"brand_new": _gen(status=1, run_time=0.0, exercise_minutes=0)}, now=t_ex
+    )
+    assert tracker.get_device_state("brand_new")["last_exercise_minutes"] == 0.0
+    await tracker.async_update_from_items(
+        {"brand_new": _gen(status=1, run_time=0.0, exercise_minutes=5)},
+        now=t_ex + 900,
+    )
+    assert tracker.get_device_state("brand_new")["last_exercise_ts"] == t_ex + 900
+    assert tracker.get_device_state("brand_new")["last_exercise_minutes"] == 5.0
+
+    # 3. Transient None, non-numeric, negative, and bool values preserve 65.0 and never false-trigger
+    for idx, bad_val in enumerate((None, "bad", -5, True), start=1):
+        await tracker.async_update_from_items(
+            {"1": _gen(status=1, run_time=9.0, exercise_minutes=bad_val)},
+            now=t_ex + idx * 900,
+        )
+        assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+        assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=65)}, now=t_ex + 5000
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+
+    # 4. Transient zero dip (65 -> 0 -> 65) does not drop baseline or falsely advance last_exercise_ts
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=0)}, now=t_ex + 6000
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=65)}, now=t_ex + 7000
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 65.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+
+    # 5. Non-zero reset (65 -> 5 -> 10) re-baselines to 5 without firing, then detects 5 -> 10
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=5)}, now=t_ex + 8000
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 5.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex
+    await tracker.async_update_from_items(
+        {"1": _gen(status=1, run_time=9.0, exercise_minutes=10)}, now=t_ex + 9000
+    )
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 10.0
+    assert tracker.get_device_state("1")["last_exercise_ts"] == t_ex + 9000
+
+    # 6. Propane monitor carrying property 95 is ignored
+    propane_with_95 = Item(
+        apparatus=Apparatus(
+            apparatusId=2, name="Tank", type=DEVICE_TYPE_PROPANE_MONITOR
+        ),
+        apparatusDetail=ApparatusDetail(
+            apparatusId=2,
+            properties=[
+                ApparatusDetail.Property(name="Exercise Duration", value="15", type=95)
+            ],
+        ),
+    )
+    await tracker.async_update_from_items({"2": propane_with_95}, now=t_ex + 9500)
+    assert tracker.get_device_state("2") is None
+
+    # 7. async_reset_service_timer preserves last_exercise_minutes on existing device
+    # and initializes last_exercise_minutes=None on an unseen device
+    await tracker.async_reset_service_timer("1", current_run_time=9.0, now=t_ex + 10000)
+    assert tracker.get_device_state("1")["last_exercise_minutes"] == 10.0
+    await tracker.async_reset_service_timer(
+        "unseen_gen", current_run_time=20.0, now=t_ex + 10100
+    )
+    assert tracker.get_device_state("unseen_gen") == {
+        "last_exercise_ts": t_ex + 10100,
+        "last_run_time": 20.0,
+        "last_exercise_minutes": None,
+        "service_baseline_hours": 20.0,
+    }

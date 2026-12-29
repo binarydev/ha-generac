@@ -107,7 +107,7 @@ Each generator automatically tracks exercise activity and maintenance runtime ba
   - On first setup, the baseline initializes to the generator's current `run_time` to avoid false day-1 alarms.
   - After completing maintenance (oil change, filter, etc.), press **Reset Maintenance Timer** (`reset_service_timer`, default entity ID `button.<generator>_reset_maintenance_timer`) on the device page to reset the baseline to the current run hours and clear any timer-based Repairs issue immediately.
 - **Exercise Readiness Tracking**:
-  - `Missed Exercise` (`missed_exercise`, default entity ID `binary_sensor.<generator>_missed_exercise`) turns `on` if no `Running`/`Exercising` status or run-hour increase is observed within `exercise_interval_days` (default `16` days to cover weekly and biweekly schedules; set to `0` to disable).
+  - `Missed Exercise` (`missed_exercise`, default entity ID `binary_sensor.<generator>_missed_exercise`) turns `on` if no `Running`/`Exercising` status, run-hour increase, or exercise-duration (`exercise_minutes`) increase is observed within `exercise_interval_days` (default `16` days to cover weekly and biweekly schedules; set to `0` to disable).
 - **Proactive Home Assistant Repairs Alerts**:
   - `low_battery_voltage`: raised when generator starting battery voltage drops below `low_battery_threshold` (default `12.2` V).
   - `missed_exercise`: raised when the generator exceeds `exercise_interval_days` without observed activity.
