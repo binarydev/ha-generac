@@ -1,14 +1,22 @@
 """Test the Generac config flow."""
+import asyncio
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 from custom_components.generac.auth import DPoPKey
 from custom_components.generac.auth import InvalidCredentialsError
+from custom_components.generac.auth import InvalidMfaCodeError
 from custom_components.generac.auth import MfaRequiredError
+from custom_components.generac.auth import MfaUnsupportedError
+from custom_components.generac.config_flow import _map_runtime_error
+from custom_components.generac.config_flow import GeneracFlowHandler
+from custom_components.generac.config_flow import GeneracOptionsFlowHandler
 from custom_components.generac.const import CONF_ACTIVE_SCAN_INTERVAL
 from custom_components.generac.const import CONF_DPOP_PEM
+from custom_components.generac.const import CONF_MFA_CODE
 from custom_components.generac.const import CONF_PASSWORD
 from custom_components.generac.const import CONF_REFRESH_TOKEN
 from custom_components.generac.const import CONF_REMEMBER_PASSWORD
@@ -1092,3 +1100,371 @@ async def test_try_login_reuses_shared_clientsession_without_leaking(
     assert len(seen_sessions) == 3
     assert all(session is shared_session for session in seen_sessions)
     assert not shared_session.closed
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Generac auth: step=authorize failed", "auth0_step_authorize"),
+        ("Generac auth: step=login_form failed", "auth0_step_login_form"),
+        ("Generac auth: step=resume failed", "auth0_step_resume"),
+        ("Generac auth: step=mfa-submit failed", "auth0_step_resume"),
+        ("Token CODE EXCHANGE failed", "code_exchange"),
+        ("Auth0 returned use_dpop_nonce", "code_exchange"),
+        ("Unexpected REDIRECT location", "auth0_redirect"),
+        ("Callback had no state parameter", "auth0_redirect"),
+        ("unclassified runtime failure", "internal"),
+    ],
+)
+def test_map_runtime_error(message: str, expected: str) -> None:
+    """Every tagged RuntimeError branch maps to the right translation key."""
+    assert _map_runtime_error(message) == expected
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_error"),
+    [
+        (
+            aiohttp.ClientConnectorError(MagicMock(), OSError("dns failure")),
+            "auth0_unreachable",
+        ),
+        (asyncio.TimeoutError(), "auth0_unreachable"),
+        (MfaUnsupportedError("push"), "mfa_unsupported"),
+        (ValueError("unexpected failure"), "internal"),
+    ],
+)
+async def test_form_user_login_error_branches(
+    hass: HomeAssistant, exc: Exception, expected_error: str
+) -> None:
+    """_try_login maps transport, unsupported-MFA, and unexpected errors cleanly."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] == "form"
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(side_effect=exc),
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
+        )
+
+    assert result2["type"] == "form"
+    assert result2["step_id"] == "user"
+    assert result2["errors"] == {"base": expected_error}
+
+
+async def test_reconfigure_login_error_rerenders_form(hass: HomeAssistant) -> None:
+    """Failed login during reconfigure re-renders the form with an error."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "old-rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reconfigure", "entry_id": entry.entry_id},
+    )
+    assert result["type"] == "form"
+    assert result["step_id"] == "reconfigure"
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(side_effect=InvalidCredentialsError("wrong password")),
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "wrong"},
+        )
+
+    assert result2["type"] == "form"
+    assert result2["step_id"] == "reconfigure"
+    assert result2["errors"] == {"base": "auth"}
+
+
+async def test_reconfigure_entry_removed_mid_mfa_aborts(
+    hass: HomeAssistant,
+) -> None:
+    """Removing the config entry mid-MFA aborts reconfigure with entry_not_found."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "old-rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reconfigure", "entry_id": entry.entry_id},
+    )
+    assert result["step_id"] == "reconfigure"
+
+    login_flow = MagicMock()
+    login_flow.mfa_type = "otp"
+    login_flow.submit_mfa_code = AsyncMock(
+        return_value=_mock_auth(refresh_token="mfa-rt")
+    )
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(
+            side_effect=MfaRequiredError(login_flow, "otp", "https://x", "state")
+        ),
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
+        )
+    assert result2["type"] == "form"
+    assert result2["step_id"] == "mfa"
+
+    with patch.object(hass.config_entries, "async_get_entry", return_value=None):
+        result3 = await hass.config_entries.flow.async_configure(
+            result2["flow_id"],
+            {CONF_MFA_CODE: "123456"},
+        )
+
+    assert result3["type"] == "abort"
+    assert result3["reason"] == "entry_not_found"
+
+
+async def test_reauth_login_error_rerenders_form(hass: HomeAssistant) -> None:
+    """Failed login during reauth re-renders reauth_confirm with an error."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "stale-rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reauth", "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["step_id"] == "reauth_confirm"
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(side_effect=InvalidCredentialsError("bad pw")),
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_PASSWORD: "wrong"},
+        )
+
+    assert result2["type"] == "form"
+    assert result2["step_id"] == "reauth_confirm"
+    assert result2["errors"] == {"base": "auth"}
+
+
+async def test_reauth_flow_with_mfa_updates_tokens_without_password(
+    hass: HomeAssistant,
+) -> None:
+    """Reauth handles an MFA pause and persists fresh tokens without a password."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_PASSWORD: "old-stored-password",
+            CONF_REFRESH_TOKEN: "stale-rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "reauth", "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["step_id"] == "reauth_confirm"
+
+    login_flow = MagicMock()
+    login_flow.mfa_type = "sms"
+    new_auth = _mock_auth(refresh_token="mfa-reauth-rt")
+    login_flow.submit_mfa_code = AsyncMock(return_value=new_auth)
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(
+            side_effect=MfaRequiredError(login_flow, "sms", "https://x", "state")
+        ),
+    ):
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_PASSWORD: "new-pw", CONF_REMEMBER_PASSWORD: True},
+        )
+    assert result2["type"] == "form"
+    assert result2["step_id"] == "mfa"
+    assert result2["description_placeholders"]["method"] == "a text message (SMS)"
+
+    with patch("custom_components.generac.async_setup_entry", return_value=True):
+        result3 = await hass.config_entries.flow.async_configure(
+            result2["flow_id"],
+            {CONF_MFA_CODE: " 654321 "},
+        )
+        await hass.async_block_till_done()
+
+    assert result3["type"] == "abort"
+    assert result3["reason"] == "reauth_successful"
+    assert entry.data[CONF_REFRESH_TOKEN] == "mfa-reauth-rt"
+    assert entry.data[CONF_DPOP_PEM] == new_auth.pem_str
+    assert CONF_PASSWORD not in entry.data
+
+
+async def test_user_flow_mfa_retries_chained_factor_and_completes(
+    hass: HomeAssistant,
+) -> None:
+    """User MFA retries invalid/transient errors, handles chained MFA, and creates entry."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    flow2 = MagicMock()
+    flow2.mfa_type = "email"
+    final_auth = _mock_auth(refresh_token="mfa-user-rt")
+    flow2.submit_mfa_code = AsyncMock(return_value=final_auth)
+
+    flow1 = MagicMock()
+    flow1.mfa_type = "sms"
+    flow1.submit_mfa_code = AsyncMock(
+        side_effect=[
+            InvalidMfaCodeError("expired"),
+            aiohttp.ClientError("reset"),
+            asyncio.TimeoutError(),
+            MfaRequiredError(flow2, "email", "https://x", "state-2"),
+        ]
+    )
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(side_effect=MfaRequiredError(flow1, "sms", "https://x", "state-1")),
+    ):
+        mfa_form = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_USERNAME: "user@example.com",
+                CONF_PASSWORD: "pw",
+                CONF_REMEMBER_PASSWORD: True,
+            },
+        )
+    assert mfa_form["type"] == "form"
+    assert mfa_form["step_id"] == "mfa"
+
+    bad_code = await hass.config_entries.flow.async_configure(
+        mfa_form["flow_id"], {CONF_MFA_CODE: "000000"}
+    )
+    assert bad_code["type"] == "form"
+    assert bad_code["step_id"] == "mfa"
+    assert bad_code["errors"] == {"base": "mfa_invalid"}
+
+    net_err = await hass.config_entries.flow.async_configure(
+        mfa_form["flow_id"], {CONF_MFA_CODE: "111111"}
+    )
+    assert net_err["type"] == "form"
+    assert net_err["errors"] == {"base": "auth0_unreachable"}
+
+    timeout_err = await hass.config_entries.flow.async_configure(
+        mfa_form["flow_id"], {CONF_MFA_CODE: "222222"}
+    )
+    assert timeout_err["type"] == "form"
+    assert timeout_err["errors"] == {"base": "auth0_unreachable"}
+
+    chained = await hass.config_entries.flow.async_configure(
+        mfa_form["flow_id"], {CONF_MFA_CODE: "333333"}
+    )
+    assert chained["type"] == "form"
+    assert chained["step_id"] == "mfa"
+    assert chained["errors"] == {}
+
+    with patch("custom_components.generac.async_setup_entry", return_value=True):
+        done = await hass.config_entries.flow.async_configure(
+            mfa_form["flow_id"], {CONF_MFA_CODE: "444444"}
+        )
+        await hass.async_block_till_done()
+
+    assert done["type"] == "create_entry"
+    assert done["title"] == "user@example.com"
+    assert done["data"][CONF_REFRESH_TOKEN] == "mfa-user-rt"
+    assert CONF_PASSWORD not in done["data"]
+    flow2.submit_mfa_code.assert_awaited_once_with("444444")
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_reason"),
+    [
+        (MfaUnsupportedError("push"), "mfa_unsupported"),
+        (RuntimeError("unexpected mfa error"), "mfa_failed"),
+    ],
+)
+async def test_mfa_terminal_errors_discard_flow_and_abort(
+    hass: HomeAssistant, exc: Exception, expected_reason: str
+) -> None:
+    """Terminal MFA submit failures close the carried login flow and abort."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    login_flow = MagicMock()
+    login_flow.mfa_type = "otp"
+    login_flow.submit_mfa_code = AsyncMock(side_effect=exc)
+    login_flow.aclose = AsyncMock()
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(
+            side_effect=MfaRequiredError(login_flow, "otp", "https://x", "state")
+        ),
+    ):
+        mfa_form = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
+        )
+    assert mfa_form["step_id"] == "mfa"
+
+    aborted = await hass.config_entries.flow.async_configure(
+        mfa_form["flow_id"], {CONF_MFA_CODE: "123456"}
+    )
+
+    assert aborted["type"] == "abort"
+    assert aborted["reason"] == expected_reason
+    login_flow.aclose.assert_awaited_once()
+
+
+async def test_finish_origin_unknown_raises_and_discard_is_idempotent() -> None:
+    """Unknown MFA origin raises RuntimeError and _discard_login_flow is idempotent."""
+    handler = GeneracFlowHandler()
+    handler._mfa_origin = "unknown"
+    with pytest.raises(RuntimeError, match="unknown mfa origin"):
+        await handler._finish_origin({})
+
+    await handler._discard_login_flow()
+    assert handler._login_flow is None
+
+
+def test_option_default_fallback_for_non_numeric_non_bool_type() -> None:
+    """_option_default falls back to current.get(key, default) for other option types."""
+    opt = {"type": str, "default": "fallback"}
+    assert GeneracOptionsFlowHandler._option_default("custom", opt, {}) == "fallback"
+    assert (
+        GeneracOptionsFlowHandler._option_default("custom", opt, {"custom": "saved"})
+        == "saved"
+    )

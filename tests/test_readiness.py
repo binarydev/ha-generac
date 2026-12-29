@@ -535,3 +535,42 @@ async def test_exercise_minutes_upgrade_baseline_and_reset_edge_cases(
         "last_exercise_minutes": None,
         "service_baseline_hours": 20.0,
     }
+
+
+async def test_days_since_and_is_missed_exercise_missing_record_and_timestamp(
+    hass: HomeAssistant,
+) -> None:
+    """Missing device records and None last_exercise_ts return None / False safely."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="missing_ts_entry",
+        options={CONF_EXERCISE_INTERVAL_DAYS: 16},
+    )
+    entry.add_to_hass(hass)
+    tracker = ReadinessTracker(hass, entry)
+    await tracker.async_load()
+
+    # Unknown device with active exercise_interval_days (> 0)
+    assert tracker.is_missed_exercise("unknown", now=1_700_000_000.0) is False
+
+    # Persisted/in-memory record lacking last_exercise_ts
+    tracker._devices["no_ts"] = {
+        "last_exercise_ts": None,
+        "last_run_time": 10.0,
+        "last_exercise_minutes": None,
+        "service_baseline_hours": 10.0,
+    }
+    assert tracker.days_since_exercise("no_ts", now=1_700_000_000.0) is None
+    assert tracker.is_missed_exercise("no_ts", now=1_700_000_000.0) is False
+
+    # Non-Item values are skipped and entries without a string entry_id skip Store I/O
+    await tracker.async_update_from_items({"bad": "not-an-item"}, now=1_700_000_000.0)
+    assert tracker.get_device_state("bad") is None
+
+    from types import SimpleNamespace
+
+    ephemeral_tracker = ReadinessTracker(hass, SimpleNamespace(entry_id=None))
+    await ephemeral_tracker.async_update_from_items(
+        {"1": _gen(run_time=12.0)}, now=1_700_000_000.0
+    )
+    assert ephemeral_tracker.get_device_state("1")["last_run_time"] == 12.0

@@ -325,3 +325,57 @@ async def test_get_device_data_no_detail(client, mock_session):
     mock_session.get.side_effect = [_acm(list_resp), _acm(AsyncMock(status=204))]
     result = await client.get_device_data()
     assert result == {}
+
+
+async def test_async_get_data_delegates_to_get_device_data(client, mock_session):
+    """Top-level async_get_data returns the parsed device map."""
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Generator 1", "type": ALLOWED_DEVICES[0]}
+    ]
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Generator 1"})),
+    ]
+    result = await client.async_get_data()
+    assert list(result) == ["1"]
+    assert result["1"].apparatusDetail.name == "Generator 1"
+
+
+async def test_get_device_data_skips_malformed_apparatus_entry(client, mock_session):
+    """Malformed /Apparatus/list entries are skipped while valid siblings succeed."""
+    apparatus_list = [
+        {"apparatusId": "not-an-int", "name": "Broken", "type": ALLOWED_DEVICES[0]},
+        {"apparatusId": 1, "name": "Generator 1", "type": ALLOWED_DEVICES[0]},
+    ]
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Generator 1"})),
+    ]
+    result = await client.get_device_data()
+    assert list(result) == ["1"]
+    assert result["1"].apparatus.name == "Generator 1"
+
+
+async def test_get_device_data_skips_malformed_detail_payload(client, mock_session):
+    """Malformed /Apparatus/details payloads are skipped while valid siblings succeed."""
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Bad Detail Gen", "type": ALLOWED_DEVICES[0]},
+        {"apparatusId": 2, "name": "Good Gen", "type": ALLOWED_DEVICES[0]},
+    ]
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"apparatusStatus": "not-an-int"})),
+        _acm(_ok({"name": "Good Gen"})),
+    ]
+    result = await client.get_device_data()
+    assert list(result) == ["2"]
+    assert result["2"].apparatusDetail.name == "Good Gen"
+
+
+async def test_get_endpoint_non_200_swallows_text_read_error(client, mock_session):
+    """Errors reading a non-200 error body are swallowed before raising."""
+    response = AsyncMock(status=502)
+    response.text = AsyncMock(side_effect=RuntimeError("body stream failed"))
+    mock_session.get.return_value = _acm(response)
+    with pytest.raises(SessionExpiredException, match="status code 502"):
+        await client.get_endpoint("/test")
