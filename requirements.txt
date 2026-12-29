@@ -5,3 +5,6 @@ reorder-python-imports==3.19.0
 pytest-homeassistant-custom-component==0.13.375
 aioresponses==0.7.9
 Brotli==1.2.1
+# pytest-homeassistant-custom-component 0.13.375 patches habluetooth.util.recover_adapter,
+# which was removed in habluetooth 10.x (pulled unbounded via home-assistant-bluetooth).
+habluetooth<10
