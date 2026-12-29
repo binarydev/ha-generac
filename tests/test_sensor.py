@@ -43,6 +43,7 @@ from custom_components.generac.sensor import SignalStrengthSensor
 from custom_components.generac.sensor import StatusLabelSensor
 from custom_components.generac.sensor import StatusSensor
 from custom_components.generac.sensor import StatusTextSensor
+from custom_components.generac.utils import get_active_error_code
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.sensor.const import SensorStateClass
 from homeassistant.const import EntityCategory
@@ -396,6 +397,7 @@ def test_sensor_selection_generator():
     assert ErrorCodeSensor in selected
     assert DeviceBatteryLevelSensor not in selected
     assert ExerciseMinutesSensor not in selected
+    assert FuelLevelSensor not in selected
 
     item = _with_apparatus_value(item, signalStrength="70%", batteryLevel="90")
     item.apparatusDetail.properties.append(MagicMock(type=95, value=15))
@@ -404,6 +406,22 @@ def test_sensor_selection_generator():
     assert ErrorCodeSensor in selected
     assert DeviceBatteryLevelSensor in selected
     assert ExerciseMinutesSensor in selected
+    assert FuelLevelSensor not in selected
+
+    # Diesel / fuel-reporting generator gets FuelLevelSensor, not propane-only sensors.
+    for raw_fuel in ("73", "0", 0):
+        diesel = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+        diesel.apparatusDetail.properties.append(MagicMock(type=74, value=raw_fuel))
+        diesel_selected = sensors(diesel)
+        assert FuelLevelSensor in diesel_selected
+        for propane_only in (
+            CapacitySensor,
+            RemainingFuelSensor,
+            EstimatedRuntimeSensor,
+            FuelTypeSensor,
+            OrientationSensor,
+        ):
+            assert propane_only not in diesel_selected
 
 
 def test_sensor_selection_propane_monitor():
@@ -417,11 +435,13 @@ def test_sensor_selection_propane_monitor():
     assert ErrorCodeSensor not in sensors(item)
 
     item = _with_apparatus_value(item, signalStrength="60", batteryLevel="80%")
+    item.apparatusDetail.properties = [MagicMock(type=74, value="73")]
     selected = sensors(item)
     assert SignalStrengthSensor in selected
     assert DeviceBatteryLevelSensor in selected
     assert ExerciseMinutesSensor not in selected
     assert BatteryLevelSensor in selected
+    assert selected.count(FuelLevelSensor) == 1
     assert RemainingFuelSensor in selected
     assert EstimatedRuntimeSensor in selected
 
@@ -485,6 +505,8 @@ def test_long_term_statistics_state_classes_and_capacity():
         outdoor_temperature_unit="F",
     )
     item.apparatusDetail.properties.append(MagicMock(type=95, value=10))
+    diesel = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    diesel.apparatusDetail.properties.append(MagicMock(type=74, value="73"))
     propane = get_mock_item(
         DEVICE_TYPE_PROPANE_MONITOR, 1, capacity="500", fuel_level=40
     )
@@ -501,6 +523,7 @@ def test_long_term_statistics_state_classes_and_capacity():
     measurement_cases = [
         (BatteryVoltageSensor, item),
         (ExerciseMinutesSensor, item),
+        (FuelLevelSensor, diesel),
         (OutdoorTemperatureSensor, item),
         (SignalStrengthSensor, item),
         (DeviceBatteryLevelSensor, item),
@@ -643,19 +666,91 @@ def test_remaining_fuel_and_estimated_runtime():
 
 
 def test_error_code_sensor():
-    """ErrorCodeSensor strips non-empty eCodeLabel and returns None otherwise."""
+    """ErrorCodeSensor filters run-log codes (40-46) and healthy-state stale codes."""
     entry = MagicMock()
-    item = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    item = get_mock_item(DEVICE_TYPE_GENERATOR, 5)
     sensor = ErrorCodeSensor(MagicMock(), entry, "1", item)
     assert sensor.icon == "mdi:alert-octagon-outline"
     assert sensor.native_value is None
+    assert set(sensor.extra_state_attributes) == {"attribution", "id", "integration"}
 
-    item.apparatusDetail.eCodeLabel = "  E1505  "
-    assert sensor.native_value == "E1505"
+    # Active fault/warning/comm-issue states report stripped codes (incl. 0, 47, 4xxx).
+    for fault_status in (4, 5, 6):
+        item.apparatusDetail.apparatusStatus = fault_status
+        item.apparatusDetail.showWarning = False
+        for raw, expected in (
+            ("  E1505  ", "E1505"),
+            ("1505", "1505"),
+            ("2800", "2800"),
+            ("0", "0"),
+            ("47", "47"),
+            ("4201", "4201"),
+            ("4603", "4603"),
+            ("E4201", "E4201"),
+            ("UNKNOWN_CODE", "UNKNOWN_CODE"),
+        ):
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value == expected
 
+    # Active showWarning surfaces real codes even during Ready/Running/Exercising.
+    for healthy_status in (1, 2, 3):
+        item.apparatusDetail.apparatusStatus = healthy_status
+        item.apparatusDetail.showWarning = True
+        for raw, expected in (("2770", "2770"), ("  E2750  ", "E2750")):
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value == expected
+
+    # Unknown, omitted, or future unmapped statuses fail open for real fault codes.
+    item.apparatusDetail.showWarning = False
+    for unknown_status in (7, None, 99):
+        item.apparatusDetail.apparatusStatus = unknown_status
+        item.apparatusDetail.eCodeLabel = "E1505"
+        assert sensor.native_value == "E1505"
+
+    # Healthy operational states without showWarning suppress lingering/stale codes
+    # (including when hasMaintenanceAlert is True on its own).
+    for healthy_status in (1, 2, 3):
+        item.apparatusDetail.apparatusStatus = healthy_status
+        for show_warning in (False, None):
+            item.apparatusDetail.showWarning = show_warning
+            for maint_alert in (False, True):
+                item.apparatusDetail.hasMaintenanceAlert = maint_alert
+                for code in ("E1505", "2800", "42", "46", "47", "0"):
+                    item.apparatusDetail.eCodeLabel = code
+                    assert sensor.native_value is None
+
+    # Non-fault Start/Stop Run Log event codes (40-46) are suppressed in ALL states.
+    run_log_variants = (
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        " 42 ",
+        "042",
+        "0046",
+        "E42",
+        "e46",
+    )
+    for status in (1, 2, 3, 4, 5, 6, 7, None):
+        item.apparatusDetail.apparatusStatus = status
+        item.apparatusDetail.showWarning = True
+        item.apparatusDetail.hasMaintenanceAlert = True
+        for raw in run_log_variants:
+            item.apparatusDetail.eCodeLabel = raw
+            assert sensor.native_value is None
+
+    # Empty, whitespace-only, None, and non-string eCodeLabel return None.
+    item.apparatusDetail.apparatusStatus = 5
     for empty_val in ("", "   ", None, 123):
         item.apparatusDetail.eCodeLabel = empty_val
         assert sensor.native_value is None
+
+    # Direct helper None-detail guard and unchanged extra_state_attributes.
+    assert get_active_error_code(None) is None
+    assert set(sensor.extra_state_attributes) == {"attribution", "id", "integration"}
 
 
 def test_missing_properties_return_none_while_explicit_zero_preserved():
@@ -738,3 +833,122 @@ def test_missing_properties_return_none_while_explicit_zero_preserved():
 
     zero_prop = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1, capacity=0)
     assert CapacitySensor(MagicMock(), entry, "2", zero_prop).native_value == 0.0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("73", 73.0),
+        ("73%", 73.0),
+        (" 73 % ", 73.0),
+        (73, 73.0),
+        (73.5, 73.5),
+        ("0", 0.0),
+        (0, 0.0),
+        (100, 100.0),
+    ],
+)
+async def test_generator_fuel_level_sensor(hass, raw, expected):
+    """Fuel-reporting generators expose detail property 74 as a percentage sensor."""
+    entry = MagicMock()
+    entry.entry_id = "entry"
+    item = get_mock_item(DEVICE_TYPE_GENERATOR, 1, fuel_level=45)
+    item.apparatusDetail.properties.append(MagicMock(type=74, value=raw))
+
+    sensor = FuelLevelSensor(MagicMock(), entry, "12345", item)
+    assert sensor.native_value == expected
+    assert sensor.native_unit_of_measurement == "%"
+    assert sensor.device_class is None
+    assert sensor.state_class == SensorStateClass.MEASUREMENT
+    assert sensor.entity_category is None
+    assert sensor.icon == "mdi:fuel"
+    assert sensor.name == "Fuel Level"
+    assert sensor.unique_id == "entry_12345_generac_12345_fuel_level"
+
+    # Propane monitors read tuProperties type 9 and ignore detail property 74.
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1, fuel_level="45%")
+    propane.apparatusDetail.properties = [MagicMock(type=74, value=raw)]
+    propane_sensor = FuelLevelSensor(MagicMock(), entry, "67890", propane)
+    assert propane_sensor.native_value == 45.0
+    assert propane_sensor.icon == "mdi:propane-tank"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "",
+        "--",
+        "N/A",
+        "-1",
+        -5,
+        101,
+        255,
+        True,
+        float("nan"),
+        float("inf"),
+        {"bad": 1},
+    ],
+)
+async def test_generator_fuel_level_invalid_and_sentinel_values(hass, raw):
+    """Invalid, non-numeric, or out-of-range property 74 values are ignored."""
+    entry = MagicMock()
+    item = get_mock_item(DEVICE_TYPE_GENERATOR, 1, fuel_level=50)
+    item.apparatusDetail.properties.append(MagicMock(type=74, value=raw))
+
+    assert FuelLevelSensor(MagicMock(), entry, "12345", item).native_value is None
+    assert FuelLevelSensor not in sensors(item)
+
+
+async def test_generator_fuel_level_missing_or_empty_properties(hass):
+    """Missing or empty detail properties yield None and omit generator FuelLevelSensor."""
+    entry = MagicMock()
+    for props in (None, []):
+        item = Item(
+            apparatus=Apparatus(apparatusId=1, type=DEVICE_TYPE_GENERATOR),
+            apparatusDetail=ApparatusDetail(
+                apparatusId=1,
+                properties=props,
+                tuProperties=[MagicMock(type=9, value="45%")],
+            ),
+        )
+        assert FuelLevelSensor(MagicMock(), entry, "1", item).native_value is None
+        assert FuelLevelSensor not in sensors(item)
+
+
+async def test_fuel_level_icon_and_value_preserve_device_type_when_item_empty(hass):
+    """Transient empty/missing apparatus.type preserves icon and never falls through."""
+    from custom_components.generac.entity import _EMPTY_ITEM
+
+    entry = MagicMock()
+    diesel = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    diesel.apparatusDetail.properties.append(MagicMock(type=74, value="73"))
+    gen_sensor = FuelLevelSensor(MagicMock(), entry, "12345", diesel)
+    assert gen_sensor.icon == "mdi:fuel"
+    assert gen_sensor.native_value == 73.0
+
+    # Coordinator fallback to _EMPTY_ITEM keeps generator icon and returns None.
+    gen_sensor.item = _EMPTY_ITEM
+    assert gen_sensor.icon == "mdi:fuel"
+    assert gen_sensor.native_value is None
+
+    # Transient apparatus.type=None with populated tuProperties must NOT leak propane data.
+    gen_sensor.item = Item(
+        apparatus=Apparatus(apparatusId=12345, type=None),
+        apparatusDetail=ApparatusDetail(
+            apparatusId=12345,
+            properties=[],
+            tuProperties=[MagicMock(type=9, value="45%")],
+        ),
+    )
+    assert gen_sensor.icon == "mdi:fuel"
+    assert gen_sensor.native_value is None
+
+    # Propane monitor fallback to _EMPTY_ITEM keeps propane icon and returns None.
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1, fuel_level=50)
+    propane_sensor = FuelLevelSensor(MagicMock(), entry, "67890", propane)
+    assert propane_sensor.icon == "mdi:propane-tank"
+    assert propane_sensor.native_value == 50.0
+    propane_sensor.item = _EMPTY_ITEM
+    assert propane_sensor.icon == "mdi:propane-tank"
+    assert propane_sensor.native_value is None

@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
 
+from .models import ApparatusDetail
 from .models import Item
 
 _LOGGER = logging.getLogger(__package__)
@@ -97,3 +98,43 @@ def safe_float_option(
     if min_value is not None:
         return max(min_value, value)
     return value
+
+
+# Generac Start/Stop (Run) Log operational event codes (0x28-0x2E) that
+# Mobile Link can surface in `eCodeLabel` during/after normal runs
+# (e.g., 46 = Running - Exercise, 42 = Stopped - Auto).
+# 47 (0x2F = Stopped - Alarm) is intentionally NOT excluded.
+_NON_FAULT_RUN_LOG_CODES = frozenset({40, 41, 42, 43, 44, 45, 46})
+# Generator `apparatusStatus` values representing normal healthy operation:
+# 1 = Ready, 2 = Running, 3 = Exercising.
+_HEALTHY_GENERATOR_STATUSES = frozenset({1, 2, 3})
+
+
+def get_active_error_code(detail: ApparatusDetail | None) -> str | None:
+    """Return the active fault/warning E-code from `eCodeLabel`, or None.
+
+    Suppresses non-fault controller Run Log event codes (40-46) and suppresses
+    stale codes while the generator reports a healthy operational status
+    (Ready/Running/Exercising without an active warning).
+    """
+    if detail is None:
+        return None
+    code = detail.eCodeLabel
+    if not isinstance(code, str):
+        return None
+    stripped = code.strip()
+    if not stripped:
+        return None
+    digits = stripped[1:] if stripped[:1] in ("E", "e") else stripped
+    if (
+        digits.isascii()
+        and digits.isdigit()
+        and int(digits) in _NON_FAULT_RUN_LOG_CODES
+    ):
+        return None
+    if (
+        detail.apparatusStatus in _HEALTHY_GENERATOR_STATUSES
+        and detail.showWarning is not True
+    ):
+        return None
+    return stripped
