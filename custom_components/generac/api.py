@@ -4,9 +4,9 @@ The API itself is plain HTTPS + Bearer auth — no DPoP at this layer.
 The Bearer token comes from `GeneracAuth`, which mints fresh access
 tokens by exercising a DPoP-bound refresh_token against Auth0.
 
-API versioning: `/api/v1`, `/api/v2`, and `/api/v5` were all observed
-returning identical payloads for the endpoints we use. The iOS app uses
-`/api/v5`; we follow suit for futureproofing.
+API versioning: `/api/v1`, `/api/v2`, `/api/v5`, and `/api/v6` return
+identical payloads for the endpoints we use. The current Mobile Link app
+uses `/api/v6`; we follow suit for futureproofing.
 """
 import asyncio
 import json
