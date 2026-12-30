@@ -316,11 +316,11 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     )
 
     # 2. Fault alert formats optional error code cleanly with and without details
-    hass.states.async_set("sensor.gen_status", "Stopped")
+    hass.states.async_set("sensor.gen_status", "Fault")
     await hass.async_block_till_done()
-    assert notifications[-1]["title"] == "Generac Alert: Stopped"
+    assert notifications[-1]["title"] == "Generac Alert: Fault"
     assert notifications[-1]["message"] == (
-        "Status: Stopped\n"
+        "Status: Fault\n"
         "Error Code: E1505\n"
         "Details: RPM Sense Loss\n"
         "Dealer: Acme Gen\n"
@@ -331,9 +331,9 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     hass.states.async_set("sensor.gen_status_text", "unknown")
     hass.states.async_set("binary_sensor.gen_maint", "on")
     await hass.async_block_till_done()
-    assert notifications[-1]["title"] == "Generac Maintenance Alert (Stopped)"
+    assert notifications[-1]["title"] == "Generac Maintenance Alert (Fault)"
     assert notifications[-1]["message"] == (
-        "Status: Stopped\nDealer: Acme Gen\nPhone: 555-0199"
+        "Status: Fault\nDealer: Acme Gen\nPhone: 555-0199"
     )
 
     # 3. Load shedding sheds active + idle loads, survives Running->Warning->Running

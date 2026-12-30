@@ -9,6 +9,7 @@ from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusStatus
 from custom_components.generac.models import Item
 from custom_components.generac.models import Weather
 from custom_components.generac.sensor import ActivationDateSensor
@@ -993,6 +994,33 @@ def test_format_timestamp_with_microseconds():
     assert ts.isoformat() == "2026-01-01T12:34:56.123456+00:00"
 
 
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [
+        (ApparatusStatus.UNKNOWN, "Unknown"),
+        (ApparatusStatus.READY, "Ready"),
+        (ApparatusStatus.RUNNING, "Running"),
+        (ApparatusStatus.EXERCISING, "Exercising"),
+        (ApparatusStatus.WARNING, "Warning"),
+        (ApparatusStatus.FAULT, "Fault"),
+        (ApparatusStatus.COMMS_ISSUE, "Communication Issue"),
+        (ApparatusStatus.DISCONNECTED, "Disconnected"),
+        (ApparatusStatus.SWITCHED_OFF, "Switched Off"),
+        (ApparatusStatus.SERVICE_MODE, "Service Mode"),
+        (None, "Unknown"),
+        (99, "Unknown"),
+    ],
+)
+def test_status_sensor_generator_codes(status_code, expected):
+    """StatusSensor maps every Mobile Link ApparatusStatus code accurately."""
+    coordinator = MagicMock()
+    entry = MagicMock()
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, status_code)
+    sensor = StatusSensor(coordinator, entry, "12345", gen)
+    assert sensor.native_value == expected
+    assert sensor.native_value in sensor.options
+
+
 def test_status_sensor_edge_cases():
     """StatusSensor handles None/out-of-range generator statuses and missing propane prop 3."""
     coordinator = MagicMock()
@@ -1000,7 +1028,7 @@ def test_status_sensor_edge_cases():
 
     for bad_status in (None, 0, 99):
         gen = get_mock_item(DEVICE_TYPE_GENERATOR, bad_status)
-        assert StatusSensor(coordinator, entry, "12345", gen).native_value == "Offline"
+        assert StatusSensor(coordinator, entry, "12345", gen).native_value == "Unknown"
 
     propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
     propane.apparatus.properties = None

@@ -1,5 +1,83 @@
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Optional
+
+
+class ApparatusType(IntEnum):
+    """Mobile Link apparatus type identifiers."""
+
+    GENERATOR = 0
+    INDUSTRIAL_GENERATOR = 1
+    FUEL_TANK = 2
+    PORTABLE_BATTERY = 3
+    PORTABLE_GENERATOR = 4
+    PORTABLE_INVERTER = 5
+    VEHICLE_CHARGER = 6
+    THERMOSTAT = 7
+    EV_CHARGER = 8
+
+
+class ApparatusStatus(IntEnum):
+    """Mobile Link generator status codes."""
+
+    UNKNOWN = 0
+    READY = 1
+    RUNNING = 2
+    EXERCISING = 3
+    WARNING = 4
+    FAULT = 5
+    COMMS_ISSUE = 6
+    DISCONNECTED = 7
+    SWITCHED_OFF = 8
+    SERVICE_MODE = 9
+
+
+class ApparatusPropertyType(IntEnum):
+    """Property type codes on top-level Apparatus objects."""
+
+    GENERAL = 0
+    CONNECTION_TYPE = 1
+    SUBSCRIPTION = 2
+    DEVICE = 3
+    GROUP = 4
+
+
+class ApparatusDetailsPropertyType(IntEnum):
+    """Property type codes on ApparatusDetail objects."""
+
+    HOURS_OF_PROTECTION = 32
+    BATTERY_VOLTAGE = 70
+    ENGINE_HOURS = 71
+    FUEL_LEVEL = 74
+    EXERCISE_MINUTES = 95
+    OIL_LEVEL = 130
+    SERVICE_SCHEDULE_C_REMAINING_HOURS = 134
+    SERVICE_SCHEDULE_C_MAINTENANCE_DATE = 135
+    WIFI_NAME = 136
+    G3_FIRMWARE_VERSION = 137
+    WIFI_STATION_STATUS = 138
+
+
+class SubscriptionType(IntEnum):
+    """Mobile Link subscription tier identifiers."""
+
+    NONE = 0
+    FREE = 1
+    PAID = 2
+    MANAGED = 3
+
+
+class SubscriptionStatus(IntEnum):
+    """Mobile Link subscription status codes."""
+
+    INACTIVE = 0
+    ACTIVE = 1
+    PENDING_CANCELLATION = 2
+    PENDING_TERMINATION = 3
+    SUSPENDED = 4
+    CANCELLED = 5
+    TERMINATED = 6
+    PENDING_SUSPENSION = 7
 
 
 @dataclass

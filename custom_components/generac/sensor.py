@@ -22,14 +22,30 @@ from .const import DEVICE_TYPE_PROPANE_MONITOR
 from .const import DOMAIN
 from .coordinator import GeneracDataUpdateCoordinator
 from .entity import GeneracEntity
+from .models import ApparatusDetailsPropertyType
+from .models import ApparatusPropertyType
+from .models import ApparatusStatus
 from .models import Item
 from .utils import entry_options
 from .utils import get_active_error_code
 from .utils import get_detail_property_value
 from .utils import safe_float as _safe_float
 
-_PROP_GENERATOR_FUEL_LEVEL = 74
+_PROP_GENERATOR_FUEL_LEVEL = ApparatusDetailsPropertyType.FUEL_LEVEL
 _TU_PROP_FUEL_LEVEL = 9
+
+_GENERATOR_STATUS_LABELS: dict[int, str] = {
+    ApparatusStatus.UNKNOWN: "Unknown",
+    ApparatusStatus.READY: "Ready",
+    ApparatusStatus.RUNNING: "Running",
+    ApparatusStatus.EXERCISING: "Exercising",
+    ApparatusStatus.WARNING: "Warning",
+    ApparatusStatus.FAULT: "Fault",
+    ApparatusStatus.COMMS_ISSUE: "Communication Issue",
+    ApparatusStatus.DISCONNECTED: "Disconnected",
+    ApparatusStatus.SWITCHED_OFF: "Switched Off",
+    ApparatusStatus.SERVICE_MODE: "Service Mode",
+}
 
 
 async def async_setup_entry(
@@ -109,7 +125,10 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
         lst.append(SignalStrengthSensor)
     if get_apparatus_property_value(item, "batteryLevel") is not None:
         lst.append(DeviceBatteryLevelSensor)
-    if get_detail_property_value(item, 95) is not None:
+    if (
+        get_detail_property_value(item, ApparatusDetailsPropertyType.EXERCISE_MINUTES)
+        is not None
+    ):
         lst.append(ExerciseMinutesSensor)
     return lst
 
@@ -195,8 +214,11 @@ class StatusSensor(GeneracEntity, SensorEntity):
         "Running",
         "Exercising",
         "Warning",
-        "Stopped",
+        "Fault",
         "Communication Issue",
+        "Disconnected",
+        "Switched Off",
+        "Service Mode",
         "Unknown",
         "Online",
         "Offline",
@@ -209,13 +231,14 @@ class StatusSensor(GeneracEntity, SensorEntity):
         """Return the state of the sensor."""
         if self.aparatus.type == DEVICE_TYPE_GENERATOR:
             if self.aparatus_detail.apparatusStatus is None:
-                return self.options[-1]
-            index = self.aparatus_detail.apparatusStatus - 1
-            if index < 0 or index > len(self.options) - 1:
-                index = len(self.options) - 1
-            return self.options[index]
+                return "Unknown"
+            return _GENERATOR_STATUS_LABELS.get(
+                self.aparatus_detail.apparatusStatus, "Unknown"
+            )
         else:
-            val = get_prop_value(self.aparatus.properties, 3, None)
+            val = get_prop_value(
+                self.aparatus.properties, ApparatusPropertyType.DEVICE, None
+            )
             if val is None:
                 return None
             return val.status
@@ -266,7 +289,11 @@ class RunTimeSensor(GeneracEntity, SensorEntity):
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        val = get_prop_value(self.aparatus_detail.properties, 71, None)
+        val = get_prop_value(
+            self.aparatus_detail.properties,
+            ApparatusDetailsPropertyType.ENGINE_HOURS,
+            None,
+        )
         return _safe_float(val, "run_time")
 
 
@@ -282,7 +309,11 @@ class ProtectionTimeSensor(GeneracEntity, SensorEntity):
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        val = get_prop_value(self.aparatus_detail.properties, 32, None)
+        val = get_prop_value(
+            self.aparatus_detail.properties,
+            ApparatusDetailsPropertyType.HOURS_OF_PROTECTION,
+            None,
+        )
         return _safe_float(val, "protection_time")
 
 
@@ -350,7 +381,11 @@ class BatteryVoltageSensor(GeneracEntity, SensorEntity):
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        val = get_prop_value(self.aparatus_detail.properties, 70, None)
+        val = get_prop_value(
+            self.aparatus_detail.properties,
+            ApparatusDetailsPropertyType.BATTERY_VOLTAGE,
+            None,
+        )
         return _safe_float(val, "battery_voltage")
 
 
@@ -367,7 +402,12 @@ class ExerciseMinutesSensor(GeneracEntity, SensorEntity):
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        return _safe_float(get_detail_property_value(self.item, 95), "exercise_minutes")
+        return _safe_float(
+            get_detail_property_value(
+                self.item, ApparatusDetailsPropertyType.EXERCISE_MINUTES
+            ),
+            "exercise_minutes",
+        )
 
 
 class OutdoorTemperatureSensor(GeneracEntity, SensorEntity):

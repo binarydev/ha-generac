@@ -75,8 +75,10 @@ triggers:
     entity_id: !input status_sensor
     to:
       - "Warning"
-      - "Stopped"
+      - "Fault"
       - "Communication Issue"
+      - "Disconnected"
+      - "Switched Off"
   - trigger: state
     entity_id: !input warning_sensor
     to: "on"
