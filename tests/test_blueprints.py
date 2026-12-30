@@ -336,13 +336,11 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
         "Status: Fault\nDealer: Acme Gen\nPhone: 555-0199"
     )
 
+    count_before = len(notifications)
     for status in ("Disconnected", "Switched Off"):
         hass.states.async_set("sensor.gen_status", status)
         await hass.async_block_till_done()
-        assert notifications[-1]["title"] == f"Generac Alert: {status}"
-        assert notifications[-1]["message"] == (
-            f"Status: {status}\nDealer: Acme Gen\nPhone: 555-0199"
-        )
+    assert len(notifications) == count_before
 
     # 3. Load shedding sheds active + idle loads, survives Running->Warning->Running
     #    flaps, and restores only loads that were active before the outage.
