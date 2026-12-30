@@ -1,4 +1,6 @@
 """Constants for generac."""
+from .models import ApparatusType
+
 # Base component constants
 NAME = "generac"
 DOMAIN = "generac"
@@ -12,14 +14,23 @@ ATTRIBUTION = (
 )
 ISSUE_URL = "https://github.com/binarydev/ha-generac/issues"
 
-# Device types
-# 0 = generator
-# 1 = ?
-# 2 = propane tank monitor
-DEVICE_TYPE_GENERATOR = 0
-DEVICE_TYPE_UNKNOWN = 1
-DEVICE_TYPE_PROPANE_MONITOR = 2
-DEVICE_NAME_LIST = ["Generator", "Unknown", "Propane Tank"]
+# Device types (matches Mobile Link ApparatusType enum)
+DEVICE_TYPE_GENERATOR = ApparatusType.GENERATOR
+DEVICE_TYPE_INDUSTRIAL_GENERATOR = ApparatusType.INDUSTRIAL_GENERATOR
+# Kept for backwards compatibility; type 1 is IndustrialGenerator in Mobile Link.
+DEVICE_TYPE_UNKNOWN = DEVICE_TYPE_INDUSTRIAL_GENERATOR
+DEVICE_TYPE_PROPANE_MONITOR = ApparatusType.FUEL_TANK
+DEVICE_NAME_LIST = [
+    "Generator",
+    "Industrial Generator",
+    "Propane Tank",
+    "Portable Battery",
+    "Portable Generator",
+    "Portable Inverter",
+    "Vehicle Charger",
+    "Thermostat",
+    "EV Charger",
+]
 
 # Allowlisted device types
 ALLOWED_DEVICES = [DEVICE_TYPE_GENERATOR, DEVICE_TYPE_PROPANE_MONITOR]

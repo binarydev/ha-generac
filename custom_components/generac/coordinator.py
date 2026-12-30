@@ -26,6 +26,7 @@ from .const import DEVICE_TYPE_GENERATOR
 from .const import DOMAIN
 from .issues import async_update_device_health_issues
 from .issues import async_update_token_expiry_issue
+from .models import ApparatusStatus
 from .models import Item
 from .readiness import get_run_time
 from .readiness import ReadinessTracker
@@ -34,7 +35,13 @@ from .utils import safe_int_option
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
-_ACTIVE_GENERATOR_STATUSES = frozenset({2, 3, 4})
+_ACTIVE_GENERATOR_STATUSES = frozenset(
+    {
+        ApparatusStatus.RUNNING,
+        ApparatusStatus.EXERCISING,
+        ApparatusStatus.WARNING,
+    }
+)
 _MIN_SCAN_INTERVAL_SECONDS = 10
 
 

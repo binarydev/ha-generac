@@ -17,6 +17,8 @@ from .const import DEVICE_TYPE_GENERATOR
 from .const import DOMAIN
 from .models import Apparatus
 from .models import ApparatusDetail
+from .models import ApparatusDetailsPropertyType
+from .models import ApparatusStatus
 from .models import Item
 from .utils import entry_options
 from .utils import get_detail_property_value
@@ -24,7 +26,10 @@ from .utils import safe_float
 from .utils import safe_int_option
 
 STORAGE_VERSION = 1
-_ACTIVE_APPARATUS_STATUSES = (2, 3)  # Running (2), Exercising (3)
+_ACTIVE_APPARATUS_STATUSES = (
+    ApparatusStatus.RUNNING,
+    ApparatusStatus.EXERCISING,
+)
 _SECONDS_PER_DAY = 86400
 
 
@@ -35,17 +40,26 @@ def readiness_store_key(entry_id: str) -> str:
 
 def get_run_time(item: Item) -> float | None:
     """Extract generator cumulative runtime hours (detail property 71)."""
-    return safe_float(get_detail_property_value(item, 71), "run_time")
+    return safe_float(
+        get_detail_property_value(item, ApparatusDetailsPropertyType.ENGINE_HOURS),
+        "run_time",
+    )
 
 
 def get_battery_voltage(item: Item) -> float | None:
     """Extract generator battery voltage (detail property 70)."""
-    return safe_float(get_detail_property_value(item, 70), "battery_voltage")
+    return safe_float(
+        get_detail_property_value(item, ApparatusDetailsPropertyType.BATTERY_VOLTAGE),
+        "battery_voltage",
+    )
 
 
 def get_exercise_minutes(item: Item) -> float | None:
     """Extract generator exercise duration minutes (detail property 95)."""
-    val = safe_float(get_detail_property_value(item, 95), "exercise_minutes")
+    val = safe_float(
+        get_detail_property_value(item, ApparatusDetailsPropertyType.EXERCISE_MINUTES),
+        "exercise_minutes",
+    )
     if val is None or val < 0.0:
         return None
     return val

@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
 
 from .models import ApparatusDetail
+from .models import ApparatusStatus
 from .models import Item
 
 _LOGGER = logging.getLogger(__package__)
@@ -107,7 +108,13 @@ def safe_float_option(
 _NON_FAULT_RUN_LOG_CODES = frozenset({40, 41, 42, 43, 44, 45, 46})
 # Generator `apparatusStatus` values representing normal healthy operation:
 # 1 = Ready, 2 = Running, 3 = Exercising.
-_HEALTHY_GENERATOR_STATUSES = frozenset({1, 2, 3})
+_HEALTHY_GENERATOR_STATUSES = frozenset(
+    {
+        ApparatusStatus.READY,
+        ApparatusStatus.RUNNING,
+        ApparatusStatus.EXERCISING,
+    }
+)
 
 
 def get_active_error_code(detail: ApparatusDetail | None) -> str | None:
