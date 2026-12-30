@@ -129,4 +129,4 @@ If you have any issues with this you need to open an issue here:
 """
 
 
-API_BASE = "https://app.mobilelinkgen.com/api/v5"
+API_BASE = "https://app.mobilelinkgen.com/api/v6"

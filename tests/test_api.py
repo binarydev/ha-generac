@@ -85,7 +85,7 @@ async def test_init(mock_session, mock_auth):
     assert client._auth is mock_auth
 
 
-async def test_get_endpoint_uses_bearer_and_v5_base(client, mock_session, mock_auth):
+async def test_get_endpoint_uses_bearer_and_v6_base(client, mock_session, mock_auth):
     """The Bearer token from auth.ensure_access_token() is on every request."""
     response = AsyncMock(status=200)
     response.headers = {"Content-Type": "application/json"}
@@ -98,6 +98,7 @@ async def test_get_endpoint_uses_bearer_and_v5_base(client, mock_session, mock_a
     mock_auth.ensure_access_token.assert_awaited_once()
     mock_auth.force_refresh.assert_not_awaited()
     args, kwargs = mock_session.get.call_args
+    assert API_BASE == "https://app.mobilelinkgen.com/api/v6"
     assert args[0] == f"{API_BASE}/test"
     assert kwargs["headers"]["Authorization"] == "Bearer fake-at"
     assert kwargs["headers"]["Accept"] == "application/json"
