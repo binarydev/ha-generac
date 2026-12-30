@@ -3,7 +3,8 @@ blueprint:
   description: >-
     Send a detailed notification including generator status, diagnostic text,
     optional error code, and your preferred dealer's name and phone number when
-    a fault, stop, communication issue, warning, or maintenance alert occurs.
+    a fault, communication issue, disconnect, switch-off, warning, or
+    maintenance alert occurs.
   domain: automation
   author: ha-generac
   input:

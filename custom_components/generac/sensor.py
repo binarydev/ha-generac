@@ -230,8 +230,6 @@ class StatusSensor(GeneracEntity, SensorEntity):
     def native_value(self):
         """Return the state of the sensor."""
         if self.aparatus.type == DEVICE_TYPE_GENERATOR:
-            if self.aparatus_detail.apparatusStatus is None:
-                return "Unknown"
             return _GENERATOR_STATUS_LABELS.get(
                 self.aparatus_detail.apparatusStatus, "Unknown"
             )
