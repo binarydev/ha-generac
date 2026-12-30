@@ -26,6 +26,7 @@ from .models import ApparatusDetailsPropertyType
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
 from .models import Item
+from .models import StatusHistoryEvent
 from .utils import entry_options
 from .utils import get_active_error_code
 from .utils import get_detail_property_value
@@ -93,6 +94,7 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             # never orphaned; it reports unknown when the value is missing.
             SignalStrengthSensor,
             HoursUntilServiceSensor,
+            LastEventSensor,
         ]
         if _generator_fuel_level(item) is not None:
             lst.append(FuelLevelSensor)
@@ -775,4 +777,51 @@ class HoursUntilServiceSensor(GeneracEntity, SensorEntity):
         hours_since = self.coordinator.hours_since_service(self.device_id)
         if hours_since is None or isinstance(hours_since, (int, float)):
             attrs["hours_since_service"] = hours_since
+        return attrs
+
+
+class LastEventSensor(GeneracEntity, SensorEntity):
+    """Most recent generator status history event reported by Mobile Link."""
+
+    entity_key = "last_event"
+    entity_label = "Last Event"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:history"
+
+    @property
+    def _latest_event(self) -> StatusHistoryEvent | None:
+        """Return the most recent status history event if present."""
+        history = self.item.statusHistory
+        if not history:
+            return None
+        return history[0]
+
+    @property
+    def native_value(self):
+        """Return the latest event message, bounded to Home Assistant's limit."""
+        event = self._latest_event
+        if event is None or not event.message:
+            return None
+        message = event.message.strip()
+        if not message:
+            return None
+        return message[:255]
+
+    @property
+    def extra_state_attributes(self):
+        """Include structured metadata for the latest status history event."""
+        attrs = dict(super().extra_state_attributes)
+        event = self._latest_event
+        if event is None:
+            return attrs
+        attrs["event_occurred"] = event.eventOccurred
+        attrs["event_type"] = (
+            _GENERATOR_STATUS_LABELS.get(event.type, "Unknown")
+            if event.type is not None
+            else None
+        )
+        attrs["event_type_code"] = event.type
+        attrs["error_code"] = event.eCode
+        attrs["error_code_label"] = event.eCodeLabel
         return attrs

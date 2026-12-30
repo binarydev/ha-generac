@@ -267,7 +267,19 @@ class ApparatusDetail:
 
 
 @dataclass
+class StatusHistoryEvent:
+    """Single status history entry returned by `/Apparatus/statusHistory`."""
+
+    eventOccurred: Optional[str] = None
+    type: Optional[int] = None
+    message: Optional[str] = None
+    eCode: Optional[int] = None
+    eCodeLabel: Optional[str] = None
+
+
+@dataclass
 class Item:
     apparatus: Apparatus
     apparatusDetail: ApparatusDetail
     empty: bool = False
+    statusHistory: Optional[list[StatusHistoryEvent]] = None
