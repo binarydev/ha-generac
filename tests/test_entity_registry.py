@@ -286,7 +286,7 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         _unique_id(GENERATOR_ID, "hours_until_service"): (
             "sensor.generator_hours_until_service"
         ),
-        _unique_id(GENERATOR_ID, "last_event"): ("sensor.generator_last_event"),
+        _unique_id(GENERATOR_ID, "last_event"): "sensor.generator_last_event",
         _unique_id(GENERATOR_ID, "missed_exercise"): (
             "binary_sensor.generator_missed_exercise"
         ),

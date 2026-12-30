@@ -780,6 +780,29 @@ class HoursUntilServiceSensor(GeneracEntity, SensorEntity):
         return attrs
 
 
+_MAX_RECENT_EVENTS = 5
+_MAX_EVENT_MESSAGE_LENGTH = 255
+
+
+def _serialize_status_history_event(event: StatusHistoryEvent) -> dict[str, object]:
+    """Convert a status history entry into a flat attribute dictionary."""
+    message = event.message.strip() if isinstance(event.message, str) else None
+    if message:
+        message = message[:_MAX_EVENT_MESSAGE_LENGTH]
+    return {
+        "event_occurred": event.eventOccurred,
+        "event_type": (
+            _GENERATOR_STATUS_LABELS.get(event.type, "Unknown")
+            if event.type is not None
+            else None
+        ),
+        "event_type_code": event.type,
+        "message": message or None,
+        "error_code": event.eCode,
+        "error_code_label": event.eCodeLabel,
+    }
+
+
 class LastEventSensor(GeneracEntity, SensorEntity):
     """Most recent generator status history event reported by Mobile Link."""
 
@@ -801,27 +824,24 @@ class LastEventSensor(GeneracEntity, SensorEntity):
     def native_value(self):
         """Return the latest event message, bounded to Home Assistant's limit."""
         event = self._latest_event
-        if event is None or not event.message:
+        if event is None:
             return None
-        message = event.message.strip()
-        if not message:
-            return None
-        return message[:255]
+        return _serialize_status_history_event(event)["message"]
 
     @property
     def extra_state_attributes(self):
-        """Include structured metadata for the latest status history event."""
+        """Include structured metadata and recent history entries."""
         attrs = dict(super().extra_state_attributes)
-        event = self._latest_event
-        if event is None:
+        history = self.item.statusHistory
+        if not history:
             return attrs
-        attrs["event_occurred"] = event.eventOccurred
-        attrs["event_type"] = (
-            _GENERATOR_STATUS_LABELS.get(event.type, "Unknown")
-            if event.type is not None
-            else None
-        )
-        attrs["event_type_code"] = event.type
-        attrs["error_code"] = event.eCode
-        attrs["error_code_label"] = event.eCodeLabel
+        bounded = history[:_MAX_RECENT_EVENTS]
+        serialized = [_serialize_status_history_event(event) for event in bounded]
+        latest = serialized[0]
+        attrs["event_occurred"] = latest["event_occurred"]
+        attrs["event_type"] = latest["event_type"]
+        attrs["event_type_code"] = latest["event_type_code"]
+        attrs["error_code"] = latest["error_code"]
+        attrs["error_code_label"] = latest["error_code_label"]
+        attrs["recent_events"] = serialized
         return attrs

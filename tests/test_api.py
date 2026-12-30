@@ -18,6 +18,9 @@ from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DEVICE_TYPE_UNKNOWN
 from custom_components.generac.const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
+from custom_components.generac.models import Apparatus
+from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import Item
 
 
 def _acm(response):
@@ -473,6 +476,28 @@ async def test_get_status_history_propagates_invalid_credentials(client, mock_au
         await client.get_status_history(42)
 
 
+async def test_get_status_history_handles_runtime_error_and_caps_page_size(
+    client, mock_session, mock_auth
+):
+    """Auth0 5xx RuntimeError returns None; excess entries are capped to page_size."""
+    mock_auth.ensure_access_token = AsyncMock(side_effect=RuntimeError("auth0 503"))
+    assert await client.get_status_history(42) is None
+
+    mock_auth.ensure_access_token = AsyncMock(return_value="fake-at")
+    payload = {
+        "apparatusId": 42,
+        "statusHistory": [
+            {"eventOccurred": f"2026-12-30T14:0{i}:00Z", "type": 1, "message": f"m{i}"}
+            for i in range(10)
+        ],
+    }
+    mock_session.get.return_value = _acm(_ok(payload))
+    events = await client.get_status_history(42, page_size=5)
+    assert events is not None
+    assert len(events) == 5
+    assert [e.message for e in events] == ["m0", "m1", "m2", "m3", "m4"]
+
+
 async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     client, mock_session, monkeypatch
 ):
@@ -602,3 +627,140 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res6 = await client.async_get_data()
     assert res6["1"].statusHistory[0].eventOccurred == "2026-12-30T14:27:00.000Z"
+
+    # Poll 7 (generator removed from account): prunes stale cache entries.
+    mock_session.get.side_effect = [
+        _acm(_ok([apparatus_list[1]])),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res7 = await client.async_get_data()
+    assert list(res7) == ["2"]
+    assert client._status_history_cache == {}
+    assert client._status_history_last_fetch == {}
+    assert client._status_history_last_state == {}
+
+
+async def test_attach_status_history_skips_generator_without_apparatus_id(client):
+    """Generators missing apparatusId are skipped without calling the API."""
+    item = Item(
+        apparatus=Apparatus(apparatusId=None, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(apparatusStatus=1),
+    )
+    await client._async_attach_status_history({"none": item})
+    assert item.statusHistory is None
+    assert client._status_history_cache == {}
+
+
+async def test_async_get_data_retries_transient_once_and_throttles_4xx(
+    client, mock_session, mock_auth, monkeypatch
+):
+    """5xx retries once then throttles; 401/429 throttle immediately without RT rotation."""
+    now = 2000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR}
+    ]
+    hist_ready = {
+        "apparatusId": 1,
+        "statusHistory": [
+            {
+                "eventOccurred": "2026-12-30T14:00:00Z",
+                "type": 1,
+                "message": "Your generator is ready to run.",
+                "eCode": 0,
+                "eCodeLabel": None,
+            }
+        ],
+    }
+    hist_fault = {
+        "apparatusId": 1,
+        "statusHistory": [
+            {
+                "eventOccurred": "2026-12-30T14:02:00Z",
+                "type": 5,
+                "message": "Overcrank",
+                "eCode": 1100,
+                "eCodeLabel": "1100",
+            }
+        ],
+    }
+
+    # Poll 1: initial READY history.
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(_ok(hist_ready)),
+    ]
+    res1 = await client.async_get_data()
+    assert res1["1"].statusHistory[0].message == "Your generator is ready to run."
+
+    # Poll 2 (2 min later, status -> FAULT): transient 502 keeps old state so Poll 3 retries.
+    now += 120.0
+    err_502 = AsyncMock(status=502)
+    err_502.text = AsyncMock(return_value="Bad Gateway")
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 5, "eCodeLabel": "1100"})),
+        _acm(err_502),
+    ]
+    res2 = await client.async_get_data()
+    assert res2["1"].statusHistory[0].message == "Your generator is ready to run."
+
+    # Poll 3 (2 min later, still FAULT): retries once and succeeds.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 5, "eCodeLabel": "1100"})),
+        _acm(_ok(hist_fault)),
+    ]
+    res3 = await client.async_get_data()
+    assert res3["1"].statusHistory[0].message == "Overcrank"
+
+    # Poll 4 & 5 (prolonged 503 outage on status -> READY): retries once, then throttles.
+    now += 120.0
+    err_503 = AsyncMock(status=503)
+    err_503.text = AsyncMock(return_value="Unavailable")
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(err_503),
+    ]
+    await client.async_get_data()
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(err_503),
+    ]
+    await client.async_get_data()
+    calls_after_retry = mock_session.get.call_count
+
+    # Poll 6 (2 min later): throttled after 1 consecutive transient retry (no 3rd GET).
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+    ]
+    await client.async_get_data()
+    assert mock_session.get.call_count == calls_after_retry + 2
+
+    # Poll 7 (after interval): endpoint-specific 401 throttles immediately without RT rotation.
+    now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(AsyncMock(status=401)),
+    ]
+    await client.async_get_data()
+    mock_auth.force_refresh.assert_not_awaited()
+    calls_after_401 = mock_session.get.call_count
+
+    # Poll 8 (2 min later): still throttled after 401 (no statusHistory GET).
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+    ]
+    await client.async_get_data()
+    assert mock_session.get.call_count == calls_after_401 + 2

@@ -1116,15 +1116,24 @@ def test_last_event_sensor_selection_and_attributes():
     """LastEventSensor is diagnostic, generator-only, and exposes event attributes."""
     entry = MagicMock()
     entry.entry_id = "entry1"
-    event = StatusHistoryEvent(
-        eventOccurred="2026-12-30T14:03:13.465Z",
-        type=ApparatusStatus.EXERCISING,
-        message="  Exercising  ",
-        eCode=0,
-        eCodeLabel=None,
-    )
+    events = [
+        StatusHistoryEvent(
+            eventOccurred="2026-12-30T14:08:23.533Z",
+            type=ApparatusStatus.READY,
+            message="  Your generator is ready to run.  ",
+            eCode=0,
+            eCodeLabel=None,
+        ),
+        StatusHistoryEvent(
+            eventOccurred="2026-12-30T14:03:13.465Z",
+            type=ApparatusStatus.EXERCISING,
+            message="Exercising",
+            eCode=0,
+            eCodeLabel=None,
+        ),
+    ]
     gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
-    gen.statusHistory = [event]
+    gen.statusHistory = events
     propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
 
     assert LastEventSensor in sensors(gen)
@@ -1134,13 +1143,31 @@ def test_last_event_sensor_selection_and_attributes():
     assert sensor.entity_key == "last_event"
     assert sensor.name == "Last Event"
     assert sensor.entity_category == EntityCategory.DIAGNOSTIC
-    assert sensor.native_value == "Exercising"
+    assert sensor.native_value == "Your generator is ready to run."
     attrs = sensor.extra_state_attributes
-    assert attrs["event_occurred"] == "2026-12-30T14:03:13.465Z"
-    assert attrs["event_type"] == "Exercising"
-    assert attrs["event_type_code"] == 3
+    assert attrs["event_occurred"] == "2026-12-30T14:08:23.533Z"
+    assert attrs["event_type"] == "Ready"
+    assert attrs["event_type_code"] == 1
     assert attrs["error_code"] == 0
     assert attrs["error_code_label"] is None
+    assert attrs["recent_events"] == [
+        {
+            "event_occurred": "2026-12-30T14:08:23.533Z",
+            "event_type": "Ready",
+            "event_type_code": 1,
+            "message": "Your generator is ready to run.",
+            "error_code": 0,
+            "error_code_label": None,
+        },
+        {
+            "event_occurred": "2026-12-30T14:03:13.465Z",
+            "event_type": "Exercising",
+            "event_type_code": 3,
+            "message": "Exercising",
+            "error_code": 0,
+            "error_code_label": None,
+        },
+    ]
 
 
 def test_last_event_sensor_missing_empty_unknown_and_long_message():
@@ -1152,9 +1179,11 @@ def test_last_event_sensor_missing_empty_unknown_and_long_message():
     sensor = LastEventSensor(MagicMock(), entry, "12345", gen)
     assert sensor.native_value is None
     assert "event_occurred" not in sensor.extra_state_attributes
+    assert "recent_events" not in sensor.extra_state_attributes
 
     gen.statusHistory = []
     assert sensor.native_value is None
+    assert "recent_events" not in sensor.extra_state_attributes
 
     gen.statusHistory = [
         StatusHistoryEvent(
@@ -1171,7 +1200,22 @@ def test_last_event_sensor_missing_empty_unknown_and_long_message():
     assert attrs["event_type_code"] == 999
     assert attrs["error_code"] == 1100
     assert attrs["error_code_label"] == "1100"
+    assert attrs["recent_events"] == [
+        {
+            "event_occurred": "2026-12-30T14:08:23.533Z",
+            "event_type": "Unknown",
+            "event_type_code": 999,
+            "message": None,
+            "error_code": 1100,
+            "error_code_label": "1100",
+        }
+    ]
 
-    gen.statusHistory = [StatusHistoryEvent(message="x" * 300, type=None)]
+    gen.statusHistory = [
+        StatusHistoryEvent(message="x" * 300, type=None) for _ in range(8)
+    ]
     assert sensor.native_value == "x" * 255
-    assert sensor.extra_state_attributes["event_type"] is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["event_type"] is None
+    assert len(attrs["recent_events"]) == 5
+    assert all(e["message"] == "x" * 255 for e in attrs["recent_events"])
