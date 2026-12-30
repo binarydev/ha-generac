@@ -11,6 +11,7 @@ uses `/api/v6`; we follow suit for futureproofing.
 import asyncio
 import json
 import logging
+import time
 
 import aiohttp
 from dacite import from_dict
@@ -21,9 +22,12 @@ from .auth import REQUEST_TIMEOUT
 from .auth import USER_AGENT_API
 from .const import ALLOWED_DEVICES
 from .const import API_BASE
+from .const import DEVICE_TYPE_GENERATOR
+from .const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
 from .models import Apparatus
 from .models import ApparatusDetail
 from .models import Item
+from .models import StatusHistoryEvent
 
 REQUEST_RETRY_DELAY = 1
 
@@ -36,6 +40,10 @@ class InvalidCredentialsException(Exception):
 
 class SessionExpiredException(Exception):
     """The current access token / refresh token is no longer valid."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class GeneracApiClient:
@@ -53,10 +61,79 @@ class GeneracApiClient:
     ) -> None:
         self._session = session
         self._auth = auth
+        self._status_history_cache: dict[str, list[StatusHistoryEvent]] = {}
+        self._status_history_last_fetch: dict[str, float] = {}
+        self._status_history_last_state: dict[str, tuple[int | None, str | None]] = {}
+        self._status_history_transient_retried: set[str] = set()
 
     async def async_get_data(self) -> dict[str, Item] | None:
         """Top-level entry point used by the coordinator."""
-        return await self.get_device_data()
+        data = await self.get_device_data()
+        if isinstance(data, dict):
+            await self._async_attach_status_history(data)
+        return data
+
+    async def _async_attach_status_history(self, data: dict[str, Item]) -> None:
+        """Fetch and attach throttled status history for generators.
+
+        Fetches on the first poll, immediately whenever a generator's status or
+        error code changes, and otherwise at most once per
+        `STATUS_HISTORY_MIN_INTERVAL_SECONDS` so fast active/boost polling does
+        not hammer the history endpoint.
+        """
+        active_ids = set(data)
+        for stale_id in list(self._status_history_cache):
+            if stale_id not in active_ids:
+                self._status_history_cache.pop(stale_id, None)
+        for stale_id in list(self._status_history_last_fetch):
+            if stale_id not in active_ids:
+                self._status_history_last_fetch.pop(stale_id, None)
+        for stale_id in list(self._status_history_last_state):
+            if stale_id not in active_ids:
+                self._status_history_last_state.pop(stale_id, None)
+        self._status_history_transient_retried.intersection_update(active_ids)
+
+        now = time.monotonic()
+        for device_id, item in data.items():
+            if item.apparatus.type != DEVICE_TYPE_GENERATOR:
+                continue
+            if item.apparatus.apparatusId is None:
+                continue
+
+            current_state = (
+                item.apparatusDetail.apparatusStatus,
+                item.apparatusDetail.eCodeLabel,
+            )
+            last_fetch = self._status_history_last_fetch.get(device_id)
+            state_changed = (
+                device_id in self._status_history_last_state
+                and self._status_history_last_state[device_id] != current_state
+            )
+            interval_elapsed = (
+                last_fetch is None
+                or (now - last_fetch) >= STATUS_HISTORY_MIN_INTERVAL_SECONDS
+            )
+
+            if state_changed or interval_elapsed:
+                events, should_throttle = await self._get_status_history_result(
+                    item.apparatus.apparatusId,
+                    allow_refresh=False,
+                )
+                if should_throttle:
+                    self._status_history_transient_retried.discard(device_id)
+                    self._status_history_last_fetch[device_id] = now
+                    self._status_history_last_state[device_id] = current_state
+                elif device_id in self._status_history_transient_retried:
+                    self._status_history_transient_retried.discard(device_id)
+                    self._status_history_last_fetch[device_id] = now
+                    self._status_history_last_state[device_id] = current_state
+                else:
+                    self._status_history_transient_retried.add(device_id)
+                if events is not None:
+                    self._status_history_cache[device_id] = events
+
+            if device_id in self._status_history_cache:
+                item.statusHistory = list(self._status_history_cache[device_id])
 
     async def get_device_data(self) -> dict[str, Item] | None:
         apparatuses = await self.get_endpoint("/Apparatus/list")
@@ -108,7 +185,103 @@ class GeneracApiClient:
             data[str(apparatus.apparatusId)] = Item(apparatus, detail)
         return data
 
-    async def get_endpoint(self, endpoint: str):
+    async def get_status_history(
+        self,
+        apparatus_id: int,
+        *,
+        page_number: int = 1,
+        page_size: int = 5,
+        accept_language: str = "en",
+    ) -> list[StatusHistoryEvent] | None:
+        """Fetch recent status history entries for a generator.
+
+        Returns `None` when the endpoint returns HTTP 204, an unsupported/non-200
+        status, a transient error, or a malformed payload so unsupported
+        controllers do not break normal device polling.
+        """
+        events, _ = await self._get_status_history_result(
+            apparatus_id,
+            page_number=page_number,
+            page_size=page_size,
+            accept_language=accept_language,
+        )
+        return events
+
+    async def _get_status_history_result(
+        self,
+        apparatus_id: int,
+        *,
+        page_number: int = 1,
+        page_size: int = 5,
+        accept_language: str = "en",
+        allow_refresh: bool = True,
+    ) -> tuple[list[StatusHistoryEvent] | None, bool]:
+        """Fetch status history and return `(events, should_throttle)`.
+
+        `should_throttle` is `True` for HTTP 200/204 and malformed responses
+        (so unsupported controllers are not polled aggressively), and `False`
+        for transient transport/HTTP/auth-refresh errors so state transitions
+        retry on the next poll.
+        """
+        endpoint = (
+            f"/Apparatus/statusHistory/{apparatus_id}"
+            f"?pageNumber={page_number}&pageSize={page_size}"
+            f"&acceptLanguage={accept_language}"
+        )
+        try:
+            payload = await self.get_endpoint(endpoint, allow_refresh=allow_refresh)
+        except SessionExpiredException as ex:
+            _LOGGER.warning(
+                "Status history unavailable for apparatus %s: %s",
+                apparatus_id,
+                ex,
+            )
+            is_client_error = ex.status_code is not None and 400 <= ex.status_code < 500
+            return None, is_client_error
+        except (OSError, RuntimeError) as ex:
+            _LOGGER.warning(
+                "Status history unavailable for apparatus %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, False
+
+        if payload is None:
+            return None, True
+        if not isinstance(payload, dict):
+            _LOGGER.warning(
+                "Unexpected statusHistory payload for apparatus %s: %s",
+                apparatus_id,
+                type(payload).__name__,
+            )
+            return None, True
+
+        raw_events = payload.get("statusHistory")
+        if not isinstance(raw_events, list):
+            _LOGGER.warning(
+                "Missing or invalid statusHistory list for apparatus %s",
+                apparatus_id,
+            )
+            return None, True
+
+        limit = max(0, page_size)
+        events: list[StatusHistoryEvent] = []
+        for raw_event in raw_events:
+            if len(events) >= limit:
+                break
+            if not isinstance(raw_event, dict):
+                continue
+            try:
+                events.append(from_dict(StatusHistoryEvent, raw_event))
+            except Exception as ex:
+                _LOGGER.warning(
+                    "Skipping malformed statusHistory entry for apparatus %s: %s",
+                    apparatus_id,
+                    ex,
+                )
+        return events, True
+
+    async def get_endpoint(self, endpoint: str, *, allow_refresh: bool = True):
         try:
             access_token = await self._auth.ensure_access_token()
         except InvalidGrantError as ex:
@@ -141,9 +314,11 @@ class GeneracApiClient:
                 return None
 
             if status == 401:
-                if refreshed:
+                if refreshed or not allow_refresh:
+                    suffix = " after token refresh" if refreshed else ""
                     raise SessionExpiredException(
-                        f"API returned 401 for {endpoint} after token refresh"
+                        f"API returned 401 for {endpoint}{suffix}",
+                        status_code=401,
                     )
                 refreshed = True
                 _LOGGER.warning(
@@ -162,7 +337,8 @@ class GeneracApiClient:
 
             if status != 200:
                 raise SessionExpiredException(
-                    f"API returned status code {status} for {endpoint}: {data}"
+                    f"API returned status code {status} for {endpoint}: {data}",
+                    status_code=status,
                 )
 
             _LOGGER.debug("getEndpoint %s", json.dumps(data))

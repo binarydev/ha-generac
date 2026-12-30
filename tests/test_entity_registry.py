@@ -83,7 +83,12 @@ HISTORICAL_SUFFIXES = {
 # Entities this change adds for the fixture payloads below.
 NEW_SUFFIXES = {
     GENERATOR_ID: {
-        "sensor": ["exercise_minutes", "error_code", "hours_until_service"],
+        "sensor": [
+            "exercise_minutes",
+            "error_code",
+            "hours_until_service",
+            "last_event",
+        ],
         "binary_sensor": ["missed_exercise"],
         "button": ["reset_service_timer", "boost_polling"],
     },
@@ -281,6 +286,7 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         _unique_id(GENERATOR_ID, "hours_until_service"): (
             "sensor.generator_hours_until_service"
         ),
+        _unique_id(GENERATOR_ID, "last_event"): "sensor.generator_last_event",
         _unique_id(GENERATOR_ID, "missed_exercise"): (
             "binary_sensor.generator_missed_exercise"
         ),
@@ -543,7 +549,7 @@ def test_every_entity_class_declares_its_own_stable_key():
         and issubclass(obj, GeneracEntity)
         and obj is not GeneracEntity
     ]
-    assert len(classes) == 44
+    assert len(classes) == 45
     keys = {}
     for cls in classes:
         assert "entity_key" in vars(cls), cls.__name__

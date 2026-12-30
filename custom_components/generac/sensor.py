@@ -26,6 +26,7 @@ from .models import ApparatusDetailsPropertyType
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
 from .models import Item
+from .models import StatusHistoryEvent
 from .utils import entry_options
 from .utils import get_active_error_code
 from .utils import get_detail_property_value
@@ -93,6 +94,7 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             # never orphaned; it reports unknown when the value is missing.
             SignalStrengthSensor,
             HoursUntilServiceSensor,
+            LastEventSensor,
         ]
         if _generator_fuel_level(item) is not None:
             lst.append(FuelLevelSensor)
@@ -775,4 +777,71 @@ class HoursUntilServiceSensor(GeneracEntity, SensorEntity):
         hours_since = self.coordinator.hours_since_service(self.device_id)
         if hours_since is None or isinstance(hours_since, (int, float)):
             attrs["hours_since_service"] = hours_since
+        return attrs
+
+
+_MAX_RECENT_EVENTS = 5
+_MAX_EVENT_MESSAGE_LENGTH = 255
+
+
+def _serialize_status_history_event(event: StatusHistoryEvent) -> dict[str, object]:
+    """Convert a status history entry into a flat attribute dictionary."""
+    message = event.message.strip() if isinstance(event.message, str) else None
+    if message:
+        message = message[:_MAX_EVENT_MESSAGE_LENGTH]
+    return {
+        "event_occurred": event.eventOccurred,
+        "event_type": (
+            _GENERATOR_STATUS_LABELS.get(event.type, "Unknown")
+            if event.type is not None
+            else None
+        ),
+        "event_type_code": event.type,
+        "message": message or None,
+        "error_code": event.eCode,
+        "error_code_label": event.eCodeLabel,
+    }
+
+
+class LastEventSensor(GeneracEntity, SensorEntity):
+    """Most recent generator status history event reported by Mobile Link."""
+
+    entity_key = "last_event"
+    entity_label = "Last Event"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:history"
+
+    @property
+    def _latest_event(self) -> StatusHistoryEvent | None:
+        """Return the most recent status history event if present."""
+        history = self.item.statusHistory
+        if not history:
+            return None
+        return history[0]
+
+    @property
+    def native_value(self):
+        """Return the latest event message, bounded to Home Assistant's limit."""
+        event = self._latest_event
+        if event is None:
+            return None
+        return _serialize_status_history_event(event)["message"]
+
+    @property
+    def extra_state_attributes(self):
+        """Include structured metadata and recent history entries."""
+        attrs = dict(super().extra_state_attributes)
+        history = self.item.statusHistory
+        if not history:
+            return attrs
+        bounded = history[:_MAX_RECENT_EVENTS]
+        serialized = [_serialize_status_history_event(event) for event in bounded]
+        latest = serialized[0]
+        attrs["event_occurred"] = latest["event_occurred"]
+        attrs["event_type"] = latest["event_type"]
+        attrs["event_type_code"] = latest["event_type_code"]
+        attrs["error_code"] = latest["error_code"]
+        attrs["error_code_label"] = latest["error_code_label"]
+        attrs["recent_events"] = serialized
         return attrs

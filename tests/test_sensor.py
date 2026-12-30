@@ -11,6 +11,7 @@ from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import ApparatusStatus
 from custom_components.generac.models import Item
+from custom_components.generac.models import StatusHistoryEvent
 from custom_components.generac.models import Weather
 from custom_components.generac.sensor import ActivationDateSensor
 from custom_components.generac.sensor import AddressSensor
@@ -32,6 +33,7 @@ from custom_components.generac.sensor import format_timestamp
 from custom_components.generac.sensor import FuelLevelSensor
 from custom_components.generac.sensor import FuelTypeSensor
 from custom_components.generac.sensor import HoursUntilServiceSensor
+from custom_components.generac.sensor import LastEventSensor
 from custom_components.generac.sensor import LastReadingDateSensor
 from custom_components.generac.sensor import LastSeenSensor
 from custom_components.generac.sensor import ModelNumberSensor
@@ -1108,3 +1110,112 @@ def test_outdoor_temperature_sensor_unit_fallbacks():
     for item in cases:
         sensor = OutdoorTemperatureSensor(MagicMock(), entry, "1", item)
         assert sensor.native_unit_of_measurement == UnitOfTemperature.CELSIUS
+
+
+def test_last_event_sensor_selection_and_attributes():
+    """LastEventSensor is diagnostic, generator-only, and exposes event attributes."""
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    events = [
+        StatusHistoryEvent(
+            eventOccurred="2026-12-30T14:08:23.533Z",
+            type=ApparatusStatus.READY,
+            message="  Your generator is ready to run.  ",
+            eCode=0,
+            eCodeLabel=None,
+        ),
+        StatusHistoryEvent(
+            eventOccurred="2026-12-30T14:03:13.465Z",
+            type=ApparatusStatus.EXERCISING,
+            message="Exercising",
+            eCode=0,
+            eCodeLabel=None,
+        ),
+    ]
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    gen.statusHistory = events
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
+
+    assert LastEventSensor in sensors(gen)
+    assert LastEventSensor not in sensors(propane)
+
+    sensor = LastEventSensor(MagicMock(), entry, "12345", gen)
+    assert sensor.entity_key == "last_event"
+    assert sensor.name == "Last Event"
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor.native_value == "Your generator is ready to run."
+    attrs = sensor.extra_state_attributes
+    assert attrs["event_occurred"] == "2026-12-30T14:08:23.533Z"
+    assert attrs["event_type"] == "Ready"
+    assert attrs["event_type_code"] == 1
+    assert attrs["error_code"] == 0
+    assert attrs["error_code_label"] is None
+    assert attrs["recent_events"] == [
+        {
+            "event_occurred": "2026-12-30T14:08:23.533Z",
+            "event_type": "Ready",
+            "event_type_code": 1,
+            "message": "Your generator is ready to run.",
+            "error_code": 0,
+            "error_code_label": None,
+        },
+        {
+            "event_occurred": "2026-12-30T14:03:13.465Z",
+            "event_type": "Exercising",
+            "event_type_code": 3,
+            "message": "Exercising",
+            "error_code": 0,
+            "error_code_label": None,
+        },
+    ]
+
+
+def test_last_event_sensor_missing_empty_unknown_and_long_message():
+    """LastEventSensor handles missing/blank history, unknown types, and >255 chars."""
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    sensor = LastEventSensor(MagicMock(), entry, "12345", gen)
+    assert sensor.native_value is None
+    assert "event_occurred" not in sensor.extra_state_attributes
+    assert "recent_events" not in sensor.extra_state_attributes
+
+    gen.statusHistory = []
+    assert sensor.native_value is None
+    assert "recent_events" not in sensor.extra_state_attributes
+
+    gen.statusHistory = [
+        StatusHistoryEvent(
+            eventOccurred="2026-12-30T14:08:23.533Z",
+            type=999,
+            message="   ",
+            eCode=1100,
+            eCodeLabel="1100",
+        )
+    ]
+    assert sensor.native_value is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["event_type"] == "Unknown"
+    assert attrs["event_type_code"] == 999
+    assert attrs["error_code"] == 1100
+    assert attrs["error_code_label"] == "1100"
+    assert attrs["recent_events"] == [
+        {
+            "event_occurred": "2026-12-30T14:08:23.533Z",
+            "event_type": "Unknown",
+            "event_type_code": 999,
+            "message": None,
+            "error_code": 1100,
+            "error_code_label": "1100",
+        }
+    ]
+
+    gen.statusHistory = [
+        StatusHistoryEvent(message="x" * 300, type=None) for _ in range(8)
+    ]
+    assert sensor.native_value == "x" * 255
+    attrs = sensor.extra_state_attributes
+    assert attrs["event_type"] is None
+    assert len(attrs["recent_events"]) == 5
+    assert all(e["message"] == "x" * 255 for e in attrs["recent_events"])
