@@ -166,7 +166,7 @@
       "message": "Autentiseringen utløp under fjerning av vedlikeholdsvarselet. Autentiser integrasjonen på nytt for å fortsette."
     },
     "clear_maintenance_alert_failed": {
-      "message": "Kunne ikke fjerne vedlikeholdsvarselet: {error}"
+      "message": "Kunne ikke fjerne vedlikeholdsvarselet. Sjekk Home Assistant-loggene for detaljer."
     }
   }
 }

@@ -166,7 +166,7 @@
       "message": "A autenticação expirou ao limpar o alerta de manutenção. Volte a autenticar a integração para continuar."
     },
     "clear_maintenance_alert_failed": {
-      "message": "Falha ao limpar o alerta de manutenção: {error}"
+      "message": "Falha ao limpar o alerta de manutenção. Verifique os registos do Home Assistant para mais detalhes."
     }
   }
 }

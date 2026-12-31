@@ -166,7 +166,7 @@
       "message": "Authentication expired while clearing the maintenance alert. Reauthenticate the integration to continue."
     },
     "clear_maintenance_alert_failed": {
-      "message": "Failed to clear the maintenance alert: {error}"
+      "message": "Failed to clear the maintenance alert. Check the Home Assistant logs for details."
     }
   }
 }

@@ -166,7 +166,7 @@
       "message": "L'authentification a expiré lors de l'effacement de l'alerte d'entretien. Réauthentifiez l'intégration pour continuer."
     },
     "clear_maintenance_alert_failed": {
-      "message": "Échec de l'effacement de l'alerte d'entretien : {error}"
+      "message": "Échec de l'effacement de l'alerte d'entretien. Consultez les journaux de Home Assistant pour plus de détails."
     }
   }
 }

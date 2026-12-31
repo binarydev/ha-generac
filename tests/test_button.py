@@ -358,13 +358,13 @@ async def test_clear_maintenance_alert_error_handling(hass: HomeAssistant) -> No
     assert exc_info.value.translation_key == "clear_maintenance_alert_unavailable"
     assert exc_info.value.translation_placeholders == {"device_id": "12345"}
 
-    # API 403 failure surfaces as translated HomeAssistantError
+    # API 403 failure surfaces as translated HomeAssistantError without raw upstream payload
     coordinator.data = {"12345": _make_item(DEVICE_TYPE_GENERATOR)}
     with pytest.raises(HomeAssistantError) as exc_info:
         await coordinator.async_clear_maintenance_alert("12345")
     assert exc_info.value.translation_domain == DOMAIN
     assert exc_info.value.translation_key == "clear_maintenance_alert_failed"
-    assert "HTTP 403" in exc_info.value.translation_placeholders["error"]
+    assert not exc_info.value.translation_placeholders
 
     # RuntimeError and non-OSError aiohttp.ClientError surface as translated HomeAssistantError
     for exc in (RuntimeError("auth0 500"), aiohttp.ClientError("bad payload")):

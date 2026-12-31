@@ -933,7 +933,7 @@ def _normalize_maintenance_schedule(
     tuple[date, dict[str, object]] | None,
     dict[str, dict[str, object]],
 ]:
-    """Normalize schedule entries, find the soonest dated entry, and deduplicate by key."""
+    """Normalize schedule entries, find the earliest dated entry, and deduplicate by key."""
     normalized: list[dict[str, object]] = []
     soonest: tuple[date, str, str, dict[str, object]] | None = None
     best_by_key: dict[str, tuple[date | None, dict[str, object]]] = {}
@@ -966,7 +966,7 @@ def _normalize_maintenance_schedule(
 
 
 class NextMaintenanceDateSensor(GeneracEntity, SensorEntity):
-    """Soonest official scheduled maintenance date reported by Mobile Link."""
+    """Earliest official scheduled maintenance date reported by Mobile Link."""
 
     entity_key = "next_maintenance_date"
     entity_label = "Next Scheduled Maintenance"
@@ -976,7 +976,7 @@ class NextMaintenanceDateSensor(GeneracEntity, SensorEntity):
 
     @property
     def native_value(self) -> date | None:
-        """Return the soonest upcoming scheduled maintenance date."""
+        """Return the earliest scheduled maintenance date (including overdue items)."""
         schedule = self.item.maintenanceSchedule
         if not schedule:
             return None

@@ -666,6 +666,10 @@ def test_translations_parity_and_options_coverage():
         "api_session_error",
         "communication_error",
         "update_failed",
+        "clear_maintenance_alert_shutting_down",
+        "clear_maintenance_alert_unavailable",
+        "clear_maintenance_alert_auth_failed",
+        "clear_maintenance_alert_failed",
     }
 
     for path in sorted(translations_dir.glob("*.json")):

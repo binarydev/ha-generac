@@ -193,7 +193,6 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="clear_maintenance_alert_failed",
-                translation_placeholders={"error": str(ex)},
             ) from ex
         self.api.invalidate_maintenance_details(device_id)
         if not self._is_shutdown:
