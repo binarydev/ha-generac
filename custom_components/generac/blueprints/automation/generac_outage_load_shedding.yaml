@@ -61,7 +61,7 @@ max_exceeded: silent
 triggers:
   - trigger: state
     entity_id: !input generator_status
-    to: "Running"
+    to: "running"
 
 variables:
   shed_entities: !input shed_entities
@@ -85,13 +85,13 @@ actions:
             - id: ready
               trigger: state
               entity_id: !input generator_status
-              to: "Ready"
+              to: "ready"
               for:
                 seconds: !input ready_stabilization_delay
             - id: running_again
               trigger: state
               entity_id: !input generator_status
-              to: "Running"
+              to: "running"
       until:
         - condition: template
           value_template: "{{ wait.trigger is not none and wait.trigger.id == 'ready' }}"

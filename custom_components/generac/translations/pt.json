@@ -276,7 +276,13 @@
         "name": "SSID do dispositivo"
       },
       "device_type": {
-        "name": "Tipo de dispositivo"
+        "name": "Tipo de dispositivo",
+        "state": {
+          "wifi": "Wi-Fi",
+          "ethernet": "Ethernet",
+          "mobile_data": "Dados móveis",
+          "lte_tankutility_v2": "LTE Tank Utility v2"
+        }
       },
       "error_code": {
         "name": "Código de erro"
@@ -291,7 +297,13 @@
         "name": "Nível de combustível"
       },
       "fuel_type": {
-        "name": "Tipo de combustível"
+        "name": "Tipo de combustível",
+        "state": {
+          "propane": "Propano",
+          "natural_gas": "Gás natural",
+          "diesel": "Gasóleo",
+          "heating_oil": "Óleo de aquecimento"
+        }
       },
       "hours_until_service": {
         "name": "Horas até à manutenção"
@@ -336,7 +348,20 @@
         "name": "Intensidade do sinal"
       },
       "status": {
-        "name": "Estado"
+        "name": "Estado",
+        "state": {
+          "ready": "Pronto",
+          "running": "Em funcionamento",
+          "exercising": "Em exercício",
+          "warning": "Aviso",
+          "fault": "Falha",
+          "communication_issue": "Problema de comunicação",
+          "disconnected": "Desligado da rede",
+          "switched_off": "Desligado",
+          "service_mode": "Modo de manutenção",
+          "online": "Online",
+          "offline": "Offline"
+        }
       },
       "status_label": {
         "name": "Etiqueta de estado"

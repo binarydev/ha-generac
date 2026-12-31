@@ -272,7 +272,7 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
     # Display names now read "<device name> <label>".
     status = hass.states.get(f"sensor.generac_{GENERATOR_ID}_status")
     assert status.attributes["friendly_name"] == "Generator Status"
-    assert status.state == "Ready"
+    assert status.state == "ready"
     last_reading = hass.states.get(f"sensor.generac_{PROPANE_ID}_last_reading")
     assert last_reading.attributes["friendly_name"] == "Propane Tank Last Reading"
     assert last_reading.state == "2026-07-01T12:00:00+00:00"

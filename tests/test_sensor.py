@@ -152,7 +152,7 @@ async def test_status_sensor(hass):
     # Test generator status
     item = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
     sensor = StatusSensor(coordinator, entry, "12345", item)
-    assert sensor.native_value == "Ready"
+    assert sensor.native_value == "ready"
     assert sensor.translation_key == "status"
     assert sensor.device_class == "enum"
     assert sensor.icon == "mdi:power"
@@ -161,7 +161,7 @@ async def test_status_sensor(hass):
     item = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1, "Online")
     item.apparatus.properties = [MagicMock(type=3, value=MagicMock(status="Online"))]
     sensor = StatusSensor(coordinator, entry, "12345", item)
-    assert sensor.native_value == "Online"
+    assert sensor.native_value == "online"
 
 
 async def test_generator_sensors(hass):
@@ -215,7 +215,7 @@ async def test_generator_sensors(hass):
     assert sensor.native_value == 12.3
 
     sensor = DeviceTypeSensor(coordinator, entry, "12345", item)
-    assert sensor.native_value == "Wifi"
+    assert sensor.native_value == "wifi"
 
     sensor = DealerEmailSensor(coordinator, entry, "12345", item)
     assert sensor.native_value == "test@example.com"
@@ -282,7 +282,7 @@ async def test_propane_monitor_sensors(hass):
     assert sensor.native_unit_of_measurement == "%"
 
     sensor = FuelTypeSensor(coordinator, entry, "12345", item)
-    assert sensor.native_value == "Propane"
+    assert sensor.native_value == "propane"
 
     sensor = OrientationSensor(coordinator, entry, "12345", item)
     assert sensor.native_value == "Vertical"
@@ -297,7 +297,7 @@ async def test_propane_monitor_sensors(hass):
     assert sensor.native_value == "456 Oak Ave"
 
     sensor = DeviceTypeSensor(coordinator, entry, "12345", item)
-    assert sensor.native_value == "lte-tankutility-v2"
+    assert sensor.native_value == "lte_tankutility_v2"
 
 
 async def test_safe_float_handles_none_and_invalid(hass):
@@ -999,18 +999,18 @@ def test_format_timestamp_with_microseconds():
 @pytest.mark.parametrize(
     ("status_code", "expected"),
     [
-        (ApparatusStatus.UNKNOWN, "Unknown"),
-        (ApparatusStatus.READY, "Ready"),
-        (ApparatusStatus.RUNNING, "Running"),
-        (ApparatusStatus.EXERCISING, "Exercising"),
-        (ApparatusStatus.WARNING, "Warning"),
-        (ApparatusStatus.FAULT, "Fault"),
-        (ApparatusStatus.COMMS_ISSUE, "Communication Issue"),
-        (ApparatusStatus.DISCONNECTED, "Disconnected"),
-        (ApparatusStatus.SWITCHED_OFF, "Switched Off"),
-        (ApparatusStatus.SERVICE_MODE, "Service Mode"),
-        (None, "Unknown"),
-        (99, "Unknown"),
+        (ApparatusStatus.UNKNOWN, None),
+        (ApparatusStatus.READY, "ready"),
+        (ApparatusStatus.RUNNING, "running"),
+        (ApparatusStatus.EXERCISING, "exercising"),
+        (ApparatusStatus.WARNING, "warning"),
+        (ApparatusStatus.FAULT, "fault"),
+        (ApparatusStatus.COMMS_ISSUE, "communication_issue"),
+        (ApparatusStatus.DISCONNECTED, "disconnected"),
+        (ApparatusStatus.SWITCHED_OFF, "switched_off"),
+        (ApparatusStatus.SERVICE_MODE, "service_mode"),
+        (None, None),
+        (99, None),
     ],
 )
 def test_status_sensor_generator_codes(status_code, expected):
@@ -1020,7 +1020,8 @@ def test_status_sensor_generator_codes(status_code, expected):
     gen = get_mock_item(DEVICE_TYPE_GENERATOR, status_code)
     sensor = StatusSensor(coordinator, entry, "12345", gen)
     assert sensor.native_value == expected
-    assert sensor.native_value in sensor.options
+    if expected is not None:
+        assert sensor.native_value in sensor.options
 
 
 def test_status_sensor_edge_cases():
@@ -1030,30 +1031,85 @@ def test_status_sensor_edge_cases():
 
     for bad_status in (None, 0, 99):
         gen = get_mock_item(DEVICE_TYPE_GENERATOR, bad_status)
-        assert StatusSensor(coordinator, entry, "12345", gen).native_value == "Unknown"
+        assert StatusSensor(coordinator, entry, "12345", gen).native_value is None
 
     propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
     propane.apparatus.properties = None
+    assert StatusSensor(coordinator, entry, "67890", propane).native_value is None
+
+    propane.apparatus.properties = [
+        MagicMock(type=3, value=MagicMock(status="Communication  Issue"))
+    ]
+    assert (
+        StatusSensor(coordinator, entry, "67890", propane).native_value
+        == "communication_issue"
+    )
+
+    propane.apparatus.properties = [
+        MagicMock(type=3, value=MagicMock(status="Communication-Issue"))
+    ]
+    assert (
+        StatusSensor(coordinator, entry, "67890", propane).native_value
+        == "communication_issue"
+    )
+
+    propane.apparatus.properties = [
+        MagicMock(type=3, value=MagicMock(status="UnexpectedStatus"))
+    ]
     assert StatusSensor(coordinator, entry, "67890", propane).native_value is None
 
 
 @pytest.mark.parametrize(
     ("raw_device_type", "expected"),
     [
-        ("wifi", "Wifi"),
-        ("eth", "Ethernet"),
-        ("lte", "MobileData"),
-        ("cdma", "MobileData"),
-        ("lte-tankutility-v2", "lte-tankutility-v2"),
-        ("satellite", "Unknown"),
-        (None, "Unknown"),
+        ("wifi", "wifi"),
+        (" WiFi ", "wifi"),
+        ("eth", "ethernet"),
+        ("ETH", "ethernet"),
+        ("lte", "mobile_data"),
+        ("cdma", "mobile_data"),
+        ("lte-tankutility-v2", "lte_tankutility_v2"),
+        ("satellite", None),
+        (None, None),
     ],
 )
 def test_device_type_sensor_variants(raw_device_type, expected):
-    """DeviceTypeSensor maps every known transport string and defaults to Unknown."""
+    """DeviceTypeSensor maps every known transport string and returns None otherwise."""
     item = get_mock_item(DEVICE_TYPE_GENERATOR, 1, device_type_str=raw_device_type)
     sensor = DeviceTypeSensor(MagicMock(), MagicMock(), "12345", item)
     assert sensor.native_value == expected
+    if expected is not None:
+        assert sensor.native_value in sensor.options
+
+
+@pytest.mark.parametrize(
+    ("raw_fuel", "expected"),
+    [
+        ("Propane", "propane"),
+        ("LPG", "propane"),
+        ("Natural Gas", "natural_gas"),
+        ("natural_gas", "natural_gas"),
+        ("natural-gas", "natural_gas"),
+        ("Natural  Gas", "natural_gas"),
+        ("Diesel", "diesel"),
+        ("Heating Oil", "heating_oil"),
+        ("heating_oil", "heating_oil"),
+        ("heating-oil", "heating_oil"),
+        ("   ", "propane"),
+        (None, "propane"),
+        ("Hydrogen", None),
+    ],
+)
+def test_fuel_type_sensor_variants(raw_fuel, expected):
+    """FuelTypeSensor normalizes fuel type strings into translated enum keys."""
+    item = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
+    item.apparatusDetail.tuProperties = (
+        [MagicMock(type=0, value=raw_fuel)] if raw_fuel is not None else []
+    )
+    sensor = FuelTypeSensor(MagicMock(), MagicMock(), "12345", item)
+    assert sensor.native_value == expected
+    if expected is not None:
+        assert sensor.native_value in sensor.options
 
 
 def test_timestamp_sensors_return_none_when_missing():

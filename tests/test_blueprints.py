@@ -199,7 +199,7 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     hass.services.async_register("switch", "turn_on", _turn_on)
     hass.services.async_register("notify", "notify", _notify)
 
-    hass.states.async_set("sensor.gen_status", "Ready")
+    hass.states.async_set("sensor.gen_status", "ready")
     hass.states.async_set("sensor.gen_status_text", "RPM Sense Loss")
     hass.states.async_set("sensor.gen_error_code", "E1505")
     hass.states.async_set("binary_sensor.gen_warning", "off")
@@ -297,7 +297,7 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     hass.states.async_set("binary_sensor.storm_full", "on")
     await hass.async_block_till_done()
     assert notifications[-1]["message"] == (
-        "Status: Ready\n"
+        "Status: ready\n"
         "Connected: Online\n"
         "Battery Voltage: 13.2 V\n"
         "Hours Until Service: 84.5 h\n"
@@ -309,18 +309,18 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     hass.states.async_set("binary_sensor.storm_min", "on")
     await hass.async_block_till_done()
     assert notifications[-1]["message"] == (
-        "Status: Ready\n"
+        "Status: ready\n"
         "Connected: Online\n"
         "Battery Voltage: 13.2 V\n"
         "Hours Until Service: 84.5 h"
     )
 
     # 2. Fault alert formats optional error code cleanly with and without details
-    hass.states.async_set("sensor.gen_status", "Fault")
+    hass.states.async_set("sensor.gen_status", "fault")
     await hass.async_block_till_done()
-    assert notifications[-1]["title"] == "Generac Alert: Fault"
+    assert notifications[-1]["title"] == "Generac Alert: fault"
     assert notifications[-1]["message"] == (
-        "Status: Fault\n"
+        "Status: fault\n"
         "Error Code: E1505\n"
         "Details: RPM Sense Loss\n"
         "Dealer: Acme Gen\n"
@@ -331,32 +331,32 @@ async def test_bundled_blueprints_runtime_execution(hass: HomeAssistant) -> None
     hass.states.async_set("sensor.gen_status_text", "unknown")
     hass.states.async_set("binary_sensor.gen_maint", "on")
     await hass.async_block_till_done()
-    assert notifications[-1]["title"] == "Generac Maintenance Alert (Fault)"
+    assert notifications[-1]["title"] == "Generac Maintenance Alert (fault)"
     assert notifications[-1]["message"] == (
-        "Status: Fault\nDealer: Acme Gen\nPhone: 555-0199"
+        "Status: fault\nDealer: Acme Gen\nPhone: 555-0199"
     )
 
     count_before = len(notifications)
-    for status in ("Disconnected", "Switched Off"):
+    for status in ("disconnected", "switched_off"):
         hass.states.async_set("sensor.gen_status", status)
         await hass.async_block_till_done()
     assert len(notifications) == count_before
 
-    # 3. Load shedding sheds active + idle loads, survives Running->Warning->Running
+    # 3. Load shedding sheds active + idle loads, survives running->warning->running
     #    flaps, and restores only loads that were active before the outage.
-    hass.states.async_set("sensor.gen_status", "Running")
+    hass.states.async_set("sensor.gen_status", "running")
     await asyncio.sleep(0.05)
     assert hass.states.get("switch.ev").state == "off"
     assert hass.states.get("switch.pool").state == "off"
 
-    hass.states.async_set("sensor.gen_status", "Warning")
+    hass.states.async_set("sensor.gen_status", "warning")
     await asyncio.sleep(0.05)
     hass.states.async_set("switch.ev", "on")
-    hass.states.async_set("sensor.gen_status", "Running")
+    hass.states.async_set("sensor.gen_status", "running")
     await asyncio.sleep(0.05)
     assert hass.states.get("switch.ev").state == "off"
 
-    hass.states.async_set("sensor.gen_status", "Ready")
+    hass.states.async_set("sensor.gen_status", "ready")
     await hass.async_block_till_done()
     assert hass.states.get("switch.ev").state == "on"
     assert hass.states.get("switch.pool").state == "off"

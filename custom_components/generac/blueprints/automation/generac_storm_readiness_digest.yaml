@@ -103,7 +103,7 @@ actions:
       title: "Generac Pre-Storm Readiness Digest"
       message: |-
         {%- set connected = is_state(connected_entity, 'on') -%}
-        Status: {{ states(status_entity) }}
+        Status: {{ state_translated(status_entity) }}
         Connected: {{ 'Online' if connected else 'Offline' }}
         Battery Voltage: {{ states(battery_entity) }} V
         Hours Until Service: {{ states(service_entity) }} h

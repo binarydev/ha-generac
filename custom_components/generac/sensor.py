@@ -38,6 +38,18 @@ from .utils import safe_float as _safe_float
 _PROP_GENERATOR_FUEL_LEVEL = ApparatusDetailsPropertyType.FUEL_LEVEL
 _TU_PROP_FUEL_LEVEL = 9
 
+_GENERATOR_STATUS_KEYS: dict[int, str] = {
+    ApparatusStatus.READY: "ready",
+    ApparatusStatus.RUNNING: "running",
+    ApparatusStatus.EXERCISING: "exercising",
+    ApparatusStatus.WARNING: "warning",
+    ApparatusStatus.FAULT: "fault",
+    ApparatusStatus.COMMS_ISSUE: "communication_issue",
+    ApparatusStatus.DISCONNECTED: "disconnected",
+    ApparatusStatus.SWITCHED_OFF: "switched_off",
+    ApparatusStatus.SERVICE_MODE: "service_mode",
+}
+
 _GENERATOR_STATUS_LABELS: dict[int, str] = {
     ApparatusStatus.UNKNOWN: "Unknown",
     ApparatusStatus.READY: "Ready",
@@ -49,6 +61,26 @@ _GENERATOR_STATUS_LABELS: dict[int, str] = {
     ApparatusStatus.DISCONNECTED: "Disconnected",
     ApparatusStatus.SWITCHED_OFF: "Switched Off",
     ApparatusStatus.SERVICE_MODE: "Service Mode",
+}
+
+_DEVICE_TYPE_KEYS: dict[str, str] = {
+    "wifi": "wifi",
+    "eth": "ethernet",
+    "lte": "mobile_data",
+    "cdma": "mobile_data",
+    "lte-tankutility-v2": "lte_tankutility_v2",
+}
+
+_FUEL_TYPE_KEYS: dict[str, str] = {
+    "propane": "propane",
+    "lp": "propane",
+    "lpg": "propane",
+    "liquid propane": "propane",
+    "natural gas": "natural_gas",
+    "ng": "natural_gas",
+    "diesel": "diesel",
+    "heating oil": "heating_oil",
+    "oil": "heating_oil",
 }
 
 
@@ -216,18 +248,17 @@ class StatusSensor(GeneracEntity, SensorEntity):
     entity_key = "status"
 
     options = [
-        "Ready",
-        "Running",
-        "Exercising",
-        "Warning",
-        "Fault",
-        "Communication Issue",
-        "Disconnected",
-        "Switched Off",
-        "Service Mode",
-        "Unknown",
-        "Online",
-        "Offline",
+        "ready",
+        "running",
+        "exercising",
+        "warning",
+        "fault",
+        "communication_issue",
+        "disconnected",
+        "switched_off",
+        "service_mode",
+        "online",
+        "offline",
     ]
     device_class = SensorDeviceClass.ENUM
     icon = "mdi:power"
@@ -236,16 +267,14 @@ class StatusSensor(GeneracEntity, SensorEntity):
     def native_value(self):
         """Return the state of the sensor."""
         if self.aparatus.type == DEVICE_TYPE_GENERATOR:
-            return _GENERATOR_STATUS_LABELS.get(
-                self.aparatus_detail.apparatusStatus, "Unknown"
-            )
-        else:
-            val = get_prop_value(
-                self.aparatus.properties, ApparatusPropertyType.DEVICE, None
-            )
-            if val is None:
-                return None
-            return val.status
+            return _GENERATOR_STATUS_KEYS.get(self.aparatus_detail.apparatusStatus)
+        val = get_prop_value(
+            self.aparatus.properties, ApparatusPropertyType.DEVICE, None
+        )
+        if val is None or val.status is None:
+            return None
+        normalized = re.sub(r"[\s-]+", "_", str(val.status).strip().lower())
+        return normalized if normalized in self.options else None
 
 
 class DeviceTypeSensor(GeneracEntity, SensorEntity):
@@ -255,30 +284,20 @@ class DeviceTypeSensor(GeneracEntity, SensorEntity):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     options = [
-        "Wifi",
-        "Ethernet",
-        "MobileData",
-        "lte-tankutility-v2",
-        "Unknown",
+        "wifi",
+        "ethernet",
+        "mobile_data",
+        "lte_tankutility_v2",
     ]
     device_class = SensorDeviceClass.ENUM
 
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        if self.aparatus_detail.deviceType is None:
-            return self.options[-1]
-        if self.aparatus_detail.deviceType == "wifi":
-            return self.options[0]
-        if self.aparatus_detail.deviceType == "eth":
-            return self.options[1]
-        if self.aparatus_detail.deviceType == "lte":
-            return self.options[2]
-        if self.aparatus_detail.deviceType == "cdma":
-            return self.options[2]
-        if self.aparatus_detail.deviceType == "lte-tankutility-v2":
-            return self.options[3]
-        return self.options[-1]
+        raw = self.aparatus_detail.deviceType
+        if raw is None:
+            return None
+        return _DEVICE_TYPE_KEYS.get(str(raw).strip().lower())
 
 
 class RunTimeSensor(GeneracEntity, SensorEntity):
@@ -587,11 +606,24 @@ class FuelTypeSensor(GeneracEntity, SensorEntity):
     entity_key = "fuel_type"
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    device_class = SensorDeviceClass.ENUM
+    options = [
+        "propane",
+        "natural_gas",
+        "diesel",
+        "heating_oil",
+    ]
 
     @property
     def native_value(self):
         """Return the state of the sensor."""
-        return get_prop_value(self.aparatus_detail.tuProperties, 0, "Propane")
+        raw = get_prop_value(self.aparatus_detail.tuProperties, 0, None)
+        if raw is None:
+            return "propane"
+        normalized = re.sub(r"[\s_-]+", " ", str(raw).strip().lower())
+        if not normalized:
+            return "propane"
+        return _FUEL_TYPE_KEYS.get(normalized)
 
 
 class OrientationSensor(GeneracEntity, SensorEntity):
