@@ -21,6 +21,7 @@ from custom_components.generac.const import DEFAULT_ACTIVE_SCAN_INTERVAL
 from custom_components.generac.const import DEFAULT_SCAN_INTERVAL
 from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
+from custom_components.generac.const import DOMAIN
 from custom_components.generac.coordinator import _is_fleet_active
 from custom_components.generac.coordinator import GeneracDataUpdateCoordinator
 from custom_components.generac.models import Apparatus
@@ -61,8 +62,11 @@ async def test_coordinator_update_data_fails(hass):
     client = MagicMock()
     client.async_get_data = AsyncMock(side_effect=Exception)
     coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
-    with pytest.raises(UpdateFailed):
+    with pytest.raises(UpdateFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "update_failed"
+    assert exc_info.value.translation_placeholders is None
     assert not coordinator.is_online
 
 
@@ -89,8 +93,12 @@ async def test_coordinator_invalid_credentials_raises_auth_failed(hass):
     client = MagicMock()
     client.async_get_data = AsyncMock(side_effect=InvalidCredentialsException("bad"))
     coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "auth_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, InvalidCredentialsException)
     assert not coordinator.is_online
 
 
@@ -101,14 +109,22 @@ async def test_coordinator_invalid_grant_raises_auth_failed(hass):
     client = MagicMock()
     client.async_get_data = AsyncMock(side_effect=InvalidGrantError("revoked"))
     coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "auth_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, InvalidGrantError)
     assert not coordinator.is_online
 
 
 @pytest.mark.parametrize(
     "error",
-    [IOError("GET failed after retry"), TimeoutError("token endpoint timed out")],
+    [
+        IOError("GET failed after retry"),
+        TimeoutError("token endpoint timed out"),
+        TimeoutError(),
+    ],
 )
 async def test_coordinator_transient_network_error_is_update_failed(hass, error):
     """Timeouts/connection failures retry next poll; they never start reauth."""
@@ -117,8 +133,12 @@ async def test_coordinator_transient_network_error_is_update_failed(hass, error)
     client = MagicMock()
     client.async_get_data = AsyncMock(side_effect=error)
     coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
-    with pytest.raises(UpdateFailed):
+    with pytest.raises(UpdateFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "communication_error"
+    assert exc_info.value.translation_placeholders is None
+    assert exc_info.value.__cause__ is error
     assert not coordinator.is_online
 
 
@@ -163,8 +183,13 @@ async def test_api_401_with_revoked_refresh_token_starts_reauth(hass):
         hass, GeneracApiClient(session, auth), config_entry
     )
 
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "auth_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, InvalidCredentialsException)
+    assert isinstance(exc_info.value.__cause__.__cause__, InvalidGrantError)
     assert not coordinator.is_online
     session.post.assert_called_once()
 
@@ -351,8 +376,12 @@ async def test_coordinator_session_expired_raises_update_failed(hass):
         side_effect=SessionExpiredException("401 after refresh")
     )
     coordinator = GeneracDataUpdateCoordinator(hass, client, config_entry)
-    with pytest.raises(UpdateFailed, match="API session error"):
+    with pytest.raises(UpdateFailed) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "api_session_error"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, SessionExpiredException)
     assert not coordinator.is_online
 
 

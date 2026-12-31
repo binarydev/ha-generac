@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Sign in with your Mobile Link account.",
         "data": {
           "username": "Email",
@@ -14,7 +14,7 @@
         }
       },
       "reconfigure": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Re-enter your Mobile Link credentials.",
         "data": {
           "username": "Email",
@@ -30,7 +30,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reauthenticate Generac MobileLink",
+        "title": "Reauthenticate Generac Mobile Link",
         "description": "The session for {username} has expired. Enter your password to refresh it.",
         "data": {
           "password": "Password",
@@ -51,7 +51,7 @@
     "error": {
       "auth": "Invalid email or password. If you haven't reset your password since Generac's April 2026 security update, sign in at app.mobilelinkgen.com first to reset your password and accept any updated terms.",
       "mfa_invalid": "That code was incorrect or has expired. Enter the most recent code, or cancel and start over to get a new one.",
-      "mfa_unsupported": "Your account uses a two-factor method this integration can't complete automatically (such as a push notification or security key). Approve the login in the MobileLink app, or switch your Generac/ecobee account to SMS, email, or authenticator-app codes, then try again.",
+      "mfa_unsupported": "Your account uses a two-factor method this integration can't complete automatically (such as a push notification or security key). Approve the login in the Mobile Link app, or switch your Generac/ecobee account to SMS, email, or authenticator-app codes, then try again.",
       "auth0_unreachable": "Could not reach auth.ecobee.com. Check the HA host's outbound network/DNS.",
       "auth0_step_authorize": "Auth0 /authorize step failed — the universal-login entry point did not accept our request. Check Settings → System → Logs for the 'Generac auth: step=authorize' line, then report at github.com/binarydev/ha-generac.",
       "auth0_step_login_form": "Auth0 login form (identifier or password) returned an unexpected response. The form fields or flow may have changed. Check the HA log for 'POST .../login/' lines.",
@@ -66,7 +66,7 @@
       "reauth_successful": "Re-authentication successful.",
       "reconfigure_successful": "Reconfiguration successful.",
       "entry_not_found": "The configuration entry no longer exists.",
-      "mfa_unsupported": "Your account uses a two-factor method this integration can't complete automatically (such as a push notification or security key). Approve the login in the MobileLink app, or switch your Generac/ecobee account to SMS, email, or authenticator-app codes, then try again.",
+      "mfa_unsupported": "Your account uses a two-factor method this integration can't complete automatically (such as a push notification or security key). Approve the login in the Mobile Link app, or switch your Generac/ecobee account to SMS, email, or authenticator-app codes, then try again.",
       "mfa_failed": "Two-factor verification couldn't be completed. Start setup again to request a new code."
     }
   },
@@ -112,7 +112,7 @@
   "issues": {
     "refresh_token_expiring": {
       "title": "Generac sign-in for {username} expires soon",
-      "description": "Generac sessions expire 90 days after sign-in. The session for {username} expires around {expires}, after which your Generac devices will stop updating.\n\nTo renew it, go to Settings → Devices & services → Generac MobileLink, open the ⋮ menu, choose **Reconfigure** and sign in again. Tick **Remember password** to have the integration renew the session automatically from now on."
+      "description": "Generac sessions expire 90 days after sign-in. The session for {username} expires around {expires}, after which your Generac devices will stop updating.\n\nTo renew it, go to Settings → Devices & services → Generac Mobile Link, open the ⋮ menu, choose **Reconfigure** and sign in again. Tick **Remember password** to have the integration renew the session automatically from now on."
     },
     "low_battery_voltage": {
       "title": "Low battery voltage on {device_name}",
@@ -129,6 +129,32 @@
     "subscription_dunning": {
       "title": "Mobile Link subscription billing issue for {device_name}",
       "description": "Generac Mobile Link reports a past-due or dunning subscription status for {device_name}. Update your payment method in the Mobile Link portal to avoid remote monitoring interruption."
+    }
+  },
+  "exceptions": {
+    "missing_credentials": {
+      "message": "Stored Generac credentials are missing. Reauthenticate to sign in again."
+    },
+    "unreadable_credentials": {
+      "message": "Stored Generac credentials could not be read. Reauthenticate to sign in again."
+    },
+    "auth_failed": {
+      "message": "Generac authentication failed. Reauthenticate to sign in again."
+    },
+    "setup_failed": {
+      "message": "Could not set up Generac Mobile Link. Check the Home Assistant logs for details."
+    },
+    "initial_refresh_failed": {
+      "message": "Initial Generac data refresh failed."
+    },
+    "api_session_error": {
+      "message": "Generac API session error. Check the Home Assistant logs for details."
+    },
+    "communication_error": {
+      "message": "Error communicating with Generac cloud."
+    },
+    "update_failed": {
+      "message": "Unexpected error updating Generac data. Check the Home Assistant logs for details."
     }
   }
 }

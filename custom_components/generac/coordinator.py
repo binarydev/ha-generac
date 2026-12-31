@@ -230,16 +230,28 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             if isinstance(ex, (InvalidCredentialsException, InvalidGrantError)):
                 # Refresh token / login no longer valid — trigger HA reauth flow.
                 _LOGGER.warning("Generac auth rejected, requesting reauth: %s", ex)
-                raise ConfigEntryAuthFailed(str(ex)) from ex
+                raise ConfigEntryAuthFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="auth_failed",
+                ) from ex
             if isinstance(ex, SessionExpiredException):
                 # 401 / non-200 from the API. Surface it loudly so it shows up
                 # in HA logs instead of silently freezing entities.
                 _LOGGER.warning("Generac API session error: %s", ex)
-                raise UpdateFailed(f"API session error: {ex}") from ex
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="api_session_error",
+                ) from ex
             if isinstance(ex, OSError):
                 # Network timeouts and connection failures are transient and do
                 # not indicate that the saved credentials need reauthentication.
                 _LOGGER.warning("Generac cloud request temporarily failed: %s", ex)
-                raise UpdateFailed(str(ex)) from ex
+                raise UpdateFailed(
+                    translation_domain=DOMAIN,
+                    translation_key="communication_error",
+                ) from ex
             _LOGGER.exception("Unexpected error refreshing Generac data")
-            raise UpdateFailed(str(ex)) from ex
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+            ) from ex
