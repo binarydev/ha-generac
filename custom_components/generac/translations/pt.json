@@ -42,7 +42,28 @@
       },
       "mfa": {
         "title": "Autenticação de dois fatores",
-        "description": "A sua conta Generac requer um código de verificação. Introduza o código que lhe foi enviado via {method}.",
+        "description": "A sua conta Generac requer um código de verificação. Introduza o código do seu segundo fator.",
+        "data": {
+          "mfa_code": "Código de verificação"
+        }
+      },
+      "mfa_sms": {
+        "title": "Autenticação de dois fatores",
+        "description": "A sua conta Generac requer um código de verificação. Introduza o código enviado por SMS.",
+        "data": {
+          "mfa_code": "Código de verificação"
+        }
+      },
+      "mfa_otp": {
+        "title": "Autenticação de dois fatores",
+        "description": "A sua conta Generac requer um código de verificação. Introduza o código da sua aplicação de autenticação.",
+        "data": {
+          "mfa_code": "Código de verificação"
+        }
+      },
+      "mfa_email": {
+        "title": "Autenticação de dois fatores",
+        "description": "A sua conta Generac requer um código de verificação. Introduza o código enviado para o seu email.",
         "data": {
           "mfa_code": "Código de verificação"
         }
@@ -122,9 +143,17 @@
       "title": "O gerador {device_name} falhou o exercício agendado",
       "description": "O gerador {device_name} não registou um ciclo de funcionamento ou exercício há {days_since} dias (intervalo de alerta: {interval_days} dias). Verifique se o gerador está em modo Auto e inspecione o calendário de exercícios e a ligação Mobile Link."
     },
-    "maintenance_due": {
+    "maintenance_due_both": {
       "title": "Manutenção necessária para {device_name}",
-      "description": "O gerador {device_name} requer manutenção agendada ({reason}). Após efetuar a manutenção do gerador, prima **Reset Maintenance Timer** na página do dispositivo para repor a contagem decrescente."
+      "description": "O gerador {device_name} requer manutenção agendada: o alerta de manutenção Mobile Link está ativo e foram registadas {hours_since} h desde a última manutenção (intervalo: {interval_hours} h). Após efetuar a manutenção do gerador, prima **Repor temporizador de manutenção** e **Limpar alerta de manutenção** na página do dispositivo."
+    },
+    "maintenance_due_timer": {
+      "title": "Manutenção necessária para {device_name}",
+      "description": "O gerador {device_name} requer manutenção agendada: foram registadas {hours_since} h desde a última manutenção (intervalo: {interval_hours} h). Após efetuar a manutenção do gerador, prima **Repor temporizador de manutenção** na página do dispositivo para repor a contagem decrescente."
+    },
+    "maintenance_due_alert": {
+      "title": "Manutenção necessária para {device_name}",
+      "description": "O gerador {device_name} requer manutenção agendada: o alerta de manutenção Mobile Link está ativo. Após efetuar a manutenção do gerador, prima **Limpar alerta de manutenção** na página do dispositivo para limpar o alerta."
     },
     "subscription_dunning": {
       "title": "Problema de faturação da subscrição Mobile Link para {device_name}",
@@ -167,6 +196,159 @@
     },
     "clear_maintenance_alert_failed": {
       "message": "Falha ao limpar o alerta de manutenção. Verifique os registos do Home Assistant para mais detalhes."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "active_vpp_event": {
+        "name": "Evento VPP ativo"
+      },
+      "enrolled_in_vpp": {
+        "name": "Inscrito em VPP"
+      },
+      "has_maintenance_alert": {
+        "name": "Alerta de manutenção"
+      },
+      "is_connected": {
+        "name": "Ligado"
+      },
+      "is_connecting": {
+        "name": "A ligar"
+      },
+      "missed_exercise": {
+        "name": "Exercício em falta"
+      },
+      "show_warning": {
+        "name": "Aviso"
+      },
+      "subscription_dunning": {
+        "name": "Alerta de faturação da subscrição"
+      }
+    },
+    "button": {
+      "boost_polling": {
+        "name": "Acelerar sondagem (falha de energia)"
+      },
+      "clear_maintenance_alert": {
+        "name": "Limpar alerta de manutenção"
+      },
+      "reset_service_timer": {
+        "name": "Repor temporizador de manutenção"
+      }
+    },
+    "image": {
+      "hero_image": {
+        "name": "Imagem principal"
+      }
+    },
+    "sensor": {
+      "activation_date": {
+        "name": "Data de ativação"
+      },
+      "address": {
+        "name": "Endereço"
+      },
+      "battery_level": {
+        "name": "Nível da bateria"
+      },
+      "battery_voltage": {
+        "name": "Tensão da bateria"
+      },
+      "capacity": {
+        "name": "Capacidade"
+      },
+      "connection_time": {
+        "name": "Hora de ligação"
+      },
+      "dealer_email": {
+        "name": "Email do revendedor"
+      },
+      "dealer_name": {
+        "name": "Nome do revendedor"
+      },
+      "dealer_phone": {
+        "name": "Telefone do revendedor"
+      },
+      "device_battery_level": {
+        "name": "Nível da bateria do dispositivo"
+      },
+      "device_ssid": {
+        "name": "SSID do dispositivo"
+      },
+      "device_type": {
+        "name": "Tipo de dispositivo"
+      },
+      "error_code": {
+        "name": "Código de erro"
+      },
+      "estimated_runtime": {
+        "name": "Autonomia restante estimada"
+      },
+      "exercise_minutes": {
+        "name": "Duração do exercício"
+      },
+      "fuel_level": {
+        "name": "Nível de combustível"
+      },
+      "fuel_type": {
+        "name": "Tipo de combustível"
+      },
+      "hours_until_service": {
+        "name": "Horas até à manutenção"
+      },
+      "last_event": {
+        "name": "Último evento"
+      },
+      "last_reading": {
+        "name": "Última leitura"
+      },
+      "last_seen": {
+        "name": "Visto pela última vez"
+      },
+      "model_number": {
+        "name": "Número do modelo"
+      },
+      "next_maintenance_date": {
+        "name": "Próxima manutenção agendada"
+      },
+      "orientation": {
+        "name": "Orientação"
+      },
+      "outdoor_temperature": {
+        "name": "Temperatura exterior"
+      },
+      "panel_id": {
+        "name": "ID do painel"
+      },
+      "protection_time": {
+        "name": "Tempo de proteção"
+      },
+      "remaining_fuel": {
+        "name": "Combustível restante"
+      },
+      "run_time": {
+        "name": "Tempo de funcionamento"
+      },
+      "serial_number": {
+        "name": "Número de série"
+      },
+      "signal_strength": {
+        "name": "Intensidade do sinal"
+      },
+      "status": {
+        "name": "Estado"
+      },
+      "status_label": {
+        "name": "Etiqueta de estado"
+      },
+      "status_text": {
+        "name": "Texto de estado"
+      }
+    },
+    "weather": {
+      "weather": {
+        "name": "Meteorologia"
+      }
     }
   }
 }

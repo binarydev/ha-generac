@@ -633,7 +633,6 @@ def test_manifest_and_const_version_match():
 
 def test_translations_parity_and_options_coverage():
     """All locales match en.json keys/placeholders and mirror CONF_OPTIONS."""
-    from custom_components.generac.issues import _DEVICE_ISSUE_KEYS
 
     def _flatten(data: dict, prefix: str = "") -> dict[str, str]:
         flat: dict[str, str] = {}
@@ -654,9 +653,31 @@ def test_translations_parity_and_options_coverage():
         / "generac"
         / "translations"
     )
+    from custom_components.generac import binary_sensor
+    from custom_components.generac import button
+    from custom_components.generac import image
+    from custom_components.generac import sensor
+    from custom_components.generac import weather
+    from custom_components.generac.entity import GeneracEntity
+    from custom_components.generac.issues import ISSUE_LOW_BATTERY_VOLTAGE
+    from custom_components.generac.issues import ISSUE_MISSED_EXERCISE
+    from custom_components.generac.issues import ISSUE_SUBSCRIPTION_DUNNING
+    from custom_components.generac.issues import TRANSLATION_KEY_MAINTENANCE_DUE_ALERT
+    from custom_components.generac.issues import TRANSLATION_KEY_MAINTENANCE_DUE_BOTH
+    from custom_components.generac.issues import TRANSLATION_KEY_MAINTENANCE_DUE_TIMER
+
     en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
     en_flat = _flatten(en_data)
-    expected_issues = {"refresh_token_expiring", *_DEVICE_ISSUE_KEYS}
+    expected_issues = {
+        "refresh_token_expiring",
+        ISSUE_LOW_BATTERY_VOLTAGE,
+        ISSUE_MISSED_EXERCISE,
+        ISSUE_SUBSCRIPTION_DUNNING,
+        TRANSLATION_KEY_MAINTENANCE_DUE_BOTH,
+        TRANSLATION_KEY_MAINTENANCE_DUE_TIMER,
+        TRANSLATION_KEY_MAINTENANCE_DUE_ALERT,
+    }
+    expected_mfa_steps = {"mfa", "mfa_sms", "mfa_otp", "mfa_email"}
     expected_exceptions = {
         "missing_credentials",
         "unreadable_credentials",
@@ -671,16 +692,47 @@ def test_translations_parity_and_options_coverage():
         "clear_maintenance_alert_auth_failed",
         "clear_maintenance_alert_failed",
     }
+    re_translation_key = re.compile(r"^(?!.+[_-]{2})(?![_-])[a-z0-9-_]+(?<![_-])$")
+    entity_platforms = {
+        "binary_sensor": binary_sensor,
+        "button": button,
+        "image": image,
+        "sensor": sensor,
+        "weather": weather,
+    }
+    expected_entities = {
+        platform: {
+            obj.entity_key
+            for obj in vars(module).values()
+            if isinstance(obj, type)
+            and issubclass(obj, GeneracEntity)
+            and obj is not GeneracEntity
+        }
+        for platform, module in entity_platforms.items()
+    }
 
     for path in sorted(translations_dir.glob("*.json")):
         locale_data = json.loads(path.read_text(encoding="utf-8"))
         locale_flat = _flatten(locale_data)
         assert set(locale_flat) == set(en_flat), path.name
+        assert expected_mfa_steps.issubset(locale_data["config"]["step"]), path.name
         assert set(locale_data["options"]["step"]["user"]["data"]) == set(
             CONF_OPTIONS
         ), path.name
-        assert expected_issues.issubset(locale_data["issues"]), path.name
+        assert set(locale_data["issues"]) == expected_issues, path.name
         assert set(locale_data["exceptions"]) == expected_exceptions, path.name
+        assert set(locale_data["entity"]) == set(expected_entities), path.name
+        for platform, keys in expected_entities.items():
+            assert (
+                set(locale_data["entity"][platform]) == keys
+            ), f"{path.name}:{platform}"
+            for entity_key in keys:
+                assert re_translation_key.match(
+                    entity_key
+                ), f"{path.name}:{platform}.{entity_key}"
+                assert locale_data["entity"][platform][entity_key][
+                    "name"
+                ], f"{path.name}:{platform}.{entity_key}"
         for key, en_text in en_flat.items():
             assert _placeholders(locale_flat[key]) == _placeholders(
                 en_text

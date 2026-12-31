@@ -54,7 +54,7 @@ async def test_connected_sensor(hass):
     item = get_mock_item(True, False, False, False)
     sensor = GeneracConnectedSensor(coordinator, entry, "12345", item)
     assert sensor.is_on is True
-    assert sensor.name == "Connected"
+    assert sensor.translation_key == "is_connected"
     assert sensor.device_class == "connectivity"
 
     # Test when not connected
@@ -72,7 +72,7 @@ async def test_connecting_sensor(hass):
     item = get_mock_item(False, True, False, False)
     sensor = GeneracConnectingSensor(coordinator, entry, "12345", item)
     assert sensor.is_on is True
-    assert sensor.name == "Connecting"
+    assert sensor.translation_key == "is_connecting"
     assert sensor.device_class == "connectivity"
 
     # Test when not connecting
@@ -90,7 +90,7 @@ async def test_maintenance_alert_sensor(hass):
     item = get_mock_item(False, False, True, False)
     sensor = GeneracMaintenanceAlertSensor(coordinator, entry, "12345", item)
     assert sensor.is_on is True
-    assert sensor.name == "Maintenance Alert"
+    assert sensor.translation_key == "has_maintenance_alert"
     assert sensor.device_class == "safety"
 
     # Test when maintenance alert is not active
@@ -108,7 +108,7 @@ async def test_warning_sensor(hass):
     item = get_mock_item(False, False, False, True)
     sensor = GeneracWarningSensor(coordinator, entry, "12345", item)
     assert sensor.is_on is True
-    assert sensor.name == "Warning"
+    assert sensor.translation_key == "show_warning"
     assert sensor.device_class == "safety"
 
     # Test when warning is not active
@@ -139,7 +139,7 @@ async def test_missed_exercise_sensor(hass):
 
     sensor = GeneracMissedExerciseSensor(coordinator, entry, "12345", gen)
     assert sensor.entity_key == "missed_exercise"
-    assert sensor.name == "Missed Exercise"
+    assert sensor.translation_key == "missed_exercise"
     assert sensor.device_class == "problem"
     assert sensor.is_on is True
 
@@ -164,19 +164,19 @@ async def test_vpp_and_subscription_binary_sensors(hass):
     )
     enrolled = GeneracVppEnrolledSensor(coordinator, entry, "12345", item)
     assert enrolled.entity_key == "enrolled_in_vpp"
-    assert enrolled.name == "VPP Enrolled"
+    assert enrolled.translation_key == "enrolled_in_vpp"
     assert enrolled.entity_category == EntityCategory.DIAGNOSTIC
     assert enrolled.is_on is True
 
     active_event = GeneracActiveVppEventSensor(coordinator, entry, "12345", item)
     assert active_event.entity_key == "active_vpp_event"
-    assert active_event.name == "Active VPP Event"
+    assert active_event.translation_key == "active_vpp_event"
     assert active_event.entity_category is None
     assert active_event.is_on is False
 
     dunning = GeneracSubscriptionDunningSensor(coordinator, entry, "12345", item)
     assert dunning.entity_key == "subscription_dunning"
-    assert dunning.name == "Subscription Billing Alert"
+    assert dunning.translation_key == "subscription_dunning"
     assert dunning.device_class == BinarySensorDeviceClass.PROBLEM
     assert dunning.entity_category == EntityCategory.DIAGNOSTIC
     assert dunning.is_on is True

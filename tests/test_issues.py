@@ -256,29 +256,39 @@ async def test_maintenance_due_issue_lifecycle(hass: HomeAssistant) -> None:
     async_update_device_health_issues(hass, entry, {"101": gen_initial}, tracker)
     assert _device_issue(hass, "maintenance_due", entry, "101") is None
 
-    # Run 100+ hours -> maintenance_due raised
+    # Run 100+ hours -> maintenance_due raised with timer translation key
     gen_due = _make_generator(run_time=112.5)
     await tracker.async_update_from_items({"101": gen_due}, now=t0 + 1000)
     async_update_device_health_issues(hass, entry, {"101": gen_due}, tracker)
     issue = _device_issue(hass, "maintenance_due", entry, "101")
     assert issue is not None
-    assert issue.translation_key == "maintenance_due"
+    assert issue.translation_key == "maintenance_due_timer"
+    assert issue.translation_placeholders == {
+        "device_name": "Home Gen",
+        "hours_since": "102.5",
+        "interval_hours": "100",
+    }
 
     # Both timer_due and API hasMaintenanceAlert active simultaneously
     gen_both = _make_generator(run_time=112.5, has_maintenance_alert=True)
     async_update_device_health_issues(hass, entry, {"101": gen_both}, tracker)
     issue_both = _device_issue(hass, "maintenance_due", entry, "101")
     assert issue_both is not None
-    assert (
-        "Mobile Link maintenance alert" in issue_both.translation_placeholders["reason"]
-    )
-    assert "102.5 h" in issue_both.translation_placeholders["reason"]
+    assert issue_both.translation_key == "maintenance_due_both"
+    assert issue_both.translation_placeholders == {
+        "device_name": "Home Gen",
+        "hours_since": "102.5",
+        "interval_hours": "100",
+    }
 
-    # Reset timer while hasMaintenanceAlert is still True -> stays raised
+    # Reset timer while hasMaintenanceAlert is still True -> stays raised with alert key
     await tracker.async_reset_service_timer("101", current_run_time=112.5)
     gen_api_flag = _make_generator(run_time=112.5, has_maintenance_alert=True)
     async_update_device_health_issues(hass, entry, {"101": gen_api_flag}, tracker)
-    assert _device_issue(hass, "maintenance_due", entry, "101") is not None
+    issue_alert = _device_issue(hass, "maintenance_due", entry, "101")
+    assert issue_alert is not None
+    assert issue_alert.translation_key == "maintenance_due_alert"
+    assert issue_alert.translation_placeholders == {"device_name": "Home Gen"}
 
     # Clear hasMaintenanceAlert -> issue clears
     async_update_device_health_issues(hass, entry, {"101": gen_due}, tracker)

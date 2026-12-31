@@ -5,7 +5,9 @@ Auth model (v2):
     -> we run the full Auth0/DPoP login flow inside the flow
     -> if the account has a one-time code factor (SMS / authenticator /
        email), Auth0 pauses the login at an MFA challenge; we surface a
-       second step (async_step_mfa) to collect the code and resume
+       factor-specific step (async_step_mfa_sms / async_step_mfa_otp /
+       async_step_mfa_email, or async_step_mfa as fallback) to collect
+       the code and resume
     -> we persist (email, refresh_token, dpop_pem) in entry.data
     -> entry.unique_id = email
 
@@ -66,13 +68,13 @@ _SCAN_INTERVAL_VALIDATOR = vol.All(
     vol.Coerce(int), vol.Range(min=_MIN_SCAN_INTERVAL_SECONDS)
 )
 
-# Where the one-time code comes from, keyed by the factor that
-# GeneracLoginFlow detected. Fills the {method} placeholder in the MFA
-# step's prompt so the user knows where to look.
-_MFA_METHOD_LABELS = {
-    "sms": "a text message (SMS)",
-    "otp": "your authenticator app",
-    "email": "email",
+# Map the MFA factor detected by GeneracLoginFlow to a dedicated config flow
+# step so each factor has a fully translated prompt without interpolating
+# English noun phrases into other languages.
+_MFA_STEP_BY_TYPE: dict[str, str] = {
+    "sms": "mfa_sms",
+    "otp": "mfa_otp",
+    "email": "mfa_email",
 }
 # Credential from the retired cookie flow. Reauth and reconfigure drop it
 # instead of merging it into the new entry data.
@@ -406,6 +408,22 @@ class GeneracFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_abort(reason="reauth_successful")
 
     async def async_step_mfa(self, user_input=None):
+        """Collect and submit a one-time MFA code (generic fallback step)."""
+        return await self._async_handle_mfa(user_input)
+
+    async def async_step_mfa_sms(self, user_input=None):
+        """Collect and submit a one-time SMS MFA code."""
+        return await self._async_handle_mfa(user_input)
+
+    async def async_step_mfa_otp(self, user_input=None):
+        """Collect and submit a one-time authenticator-app MFA code."""
+        return await self._async_handle_mfa(user_input)
+
+    async def async_step_mfa_email(self, user_input=None):
+        """Collect and submit a one-time email MFA code."""
+        return await self._async_handle_mfa(user_input)
+
+    async def _async_handle_mfa(self, user_input=None):
         """Collect and submit the one-time MFA code (SMS / app / email).
 
         Shared by all three origins (user / reconfigure / reauth); on
@@ -429,6 +447,7 @@ class GeneracFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 # Auth0 chained a second factor; keep the (same) flow and
                 # re-prompt — a fresh code was sent for the new factor.
                 self._login_flow = ex.flow
+                flow = ex.flow
             except (aiohttp.ClientError, asyncio.TimeoutError) as ex:
                 # Any transient transport failure (connection reset, server
                 # disconnect, timeout, …) — keep the paused flow so the user
@@ -453,12 +472,10 @@ class GeneracFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 self._login_flow = None
                 return await self._finish_origin(entry_data)
 
+        step_id = _MFA_STEP_BY_TYPE.get(flow.mfa_type, "mfa")
         return self.async_show_form(
-            step_id="mfa",
+            step_id=step_id,
             data_schema=vol.Schema({vol.Required(CONF_MFA_CODE): str}),
-            description_placeholders={
-                "method": _MFA_METHOD_LABELS.get(flow.mfa_type, "your second factor")
-            },
             errors=errors,
         )
 

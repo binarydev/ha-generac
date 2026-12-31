@@ -42,7 +42,28 @@
       },
       "mfa": {
         "title": "Two-factor authentication",
-        "description": "Your Generac account requires a verification code. Enter the code sent to you via {method}.",
+        "description": "Your Generac account requires a verification code. Enter the code from your second factor.",
+        "data": {
+          "mfa_code": "Verification code"
+        }
+      },
+      "mfa_sms": {
+        "title": "Two-factor authentication",
+        "description": "Your Generac account requires a verification code. Enter the code sent to you by text message (SMS).",
+        "data": {
+          "mfa_code": "Verification code"
+        }
+      },
+      "mfa_otp": {
+        "title": "Two-factor authentication",
+        "description": "Your Generac account requires a verification code. Enter the code from your authenticator app.",
+        "data": {
+          "mfa_code": "Verification code"
+        }
+      },
+      "mfa_email": {
+        "title": "Two-factor authentication",
+        "description": "Your Generac account requires a verification code. Enter the code sent to your email.",
         "data": {
           "mfa_code": "Verification code"
         }
@@ -122,9 +143,17 @@
       "title": "Generator {device_name} missed its scheduled exercise",
       "description": "Generator {device_name} has not recorded a run or exercise cycle in {days_since} days (alert interval: {interval_days} days). Verify the generator is in Auto mode and inspect its exercise schedule and Mobile Link connection."
     },
-    "maintenance_due": {
+    "maintenance_due_both": {
       "title": "Maintenance due for {device_name}",
-      "description": "Generator {device_name} requires scheduled maintenance ({reason}). After servicing the generator, press **Reset Maintenance Timer** on the device page to reset the countdown."
+      "description": "Generator {device_name} requires scheduled maintenance: the Mobile Link maintenance alert is active and {hours_since} h have been logged since the last service (interval: {interval_hours} h). After servicing the generator, press **Reset Maintenance Timer** and **Clear Maintenance Alert** on the device page."
+    },
+    "maintenance_due_timer": {
+      "title": "Maintenance due for {device_name}",
+      "description": "Generator {device_name} requires scheduled maintenance: {hours_since} h have been logged since the last service (interval: {interval_hours} h). After servicing the generator, press **Reset Maintenance Timer** on the device page to reset the countdown."
+    },
+    "maintenance_due_alert": {
+      "title": "Maintenance due for {device_name}",
+      "description": "Generator {device_name} requires scheduled maintenance: the Mobile Link maintenance alert is active. After servicing the generator, press **Clear Maintenance Alert** on the device page to clear the alert."
     },
     "subscription_dunning": {
       "title": "Mobile Link subscription billing issue for {device_name}",
@@ -167,6 +196,159 @@
     },
     "clear_maintenance_alert_failed": {
       "message": "Failed to clear the maintenance alert. Check the Home Assistant logs for details."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "active_vpp_event": {
+        "name": "Active VPP Event"
+      },
+      "enrolled_in_vpp": {
+        "name": "VPP Enrolled"
+      },
+      "has_maintenance_alert": {
+        "name": "Maintenance Alert"
+      },
+      "is_connected": {
+        "name": "Connected"
+      },
+      "is_connecting": {
+        "name": "Connecting"
+      },
+      "missed_exercise": {
+        "name": "Missed Exercise"
+      },
+      "show_warning": {
+        "name": "Warning"
+      },
+      "subscription_dunning": {
+        "name": "Subscription Billing Alert"
+      }
+    },
+    "button": {
+      "boost_polling": {
+        "name": "Outage Boost Poll"
+      },
+      "clear_maintenance_alert": {
+        "name": "Clear Maintenance Alert"
+      },
+      "reset_service_timer": {
+        "name": "Reset Maintenance Timer"
+      }
+    },
+    "image": {
+      "hero_image": {
+        "name": "Hero Image"
+      }
+    },
+    "sensor": {
+      "activation_date": {
+        "name": "Activation Date"
+      },
+      "address": {
+        "name": "Address"
+      },
+      "battery_level": {
+        "name": "Battery Level"
+      },
+      "battery_voltage": {
+        "name": "Battery Voltage"
+      },
+      "capacity": {
+        "name": "Capacity"
+      },
+      "connection_time": {
+        "name": "Connection Time"
+      },
+      "dealer_email": {
+        "name": "Dealer Email"
+      },
+      "dealer_name": {
+        "name": "Dealer Name"
+      },
+      "dealer_phone": {
+        "name": "Dealer Phone"
+      },
+      "device_battery_level": {
+        "name": "Device Battery Level"
+      },
+      "device_ssid": {
+        "name": "Device SSID"
+      },
+      "device_type": {
+        "name": "Device Type"
+      },
+      "error_code": {
+        "name": "Error Code"
+      },
+      "estimated_runtime": {
+        "name": "Estimated Runtime Remaining"
+      },
+      "exercise_minutes": {
+        "name": "Exercise Duration"
+      },
+      "fuel_level": {
+        "name": "Fuel Level"
+      },
+      "fuel_type": {
+        "name": "Fuel Type"
+      },
+      "hours_until_service": {
+        "name": "Hours Until Service"
+      },
+      "last_event": {
+        "name": "Last Event"
+      },
+      "last_reading": {
+        "name": "Last Reading"
+      },
+      "last_seen": {
+        "name": "Last Seen"
+      },
+      "model_number": {
+        "name": "Model Number"
+      },
+      "next_maintenance_date": {
+        "name": "Next Scheduled Maintenance"
+      },
+      "orientation": {
+        "name": "Orientation"
+      },
+      "outdoor_temperature": {
+        "name": "Outdoor Temperature"
+      },
+      "panel_id": {
+        "name": "Panel ID"
+      },
+      "protection_time": {
+        "name": "Protection Time"
+      },
+      "remaining_fuel": {
+        "name": "Remaining Fuel"
+      },
+      "run_time": {
+        "name": "Run Time"
+      },
+      "serial_number": {
+        "name": "Serial Number"
+      },
+      "signal_strength": {
+        "name": "Signal Strength"
+      },
+      "status": {
+        "name": "Status"
+      },
+      "status_label": {
+        "name": "Status Label"
+      },
+      "status_text": {
+        "name": "Status Text"
+      }
+    },
+    "weather": {
+      "weather": {
+        "name": "Weather"
+      }
     }
   }
 }

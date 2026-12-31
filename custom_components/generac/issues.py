@@ -39,6 +39,10 @@ ISSUE_MISSED_EXERCISE = "missed_exercise"
 ISSUE_MAINTENANCE_DUE = "maintenance_due"
 ISSUE_SUBSCRIPTION_DUNNING = "subscription_dunning"
 
+TRANSLATION_KEY_MAINTENANCE_DUE_BOTH = "maintenance_due_both"
+TRANSLATION_KEY_MAINTENANCE_DUE_TIMER = "maintenance_due_timer"
+TRANSLATION_KEY_MAINTENANCE_DUE_ALERT = "maintenance_due_alert"
+
 _DEVICE_ISSUE_KEYS = (
     ISSUE_LOW_BATTERY_VOLTAGE,
     ISSUE_MISSED_EXERCISE,
@@ -140,6 +144,8 @@ def async_update_device_health_issues(
         device_id: str,
         active: bool,
         placeholders: dict[str, str] | None = None,
+        *,
+        translation_key: str | None = None,
     ) -> None:
         issue_id = _device_issue_id(issue_key, entry_id, device_id)
         if active:
@@ -152,7 +158,7 @@ def async_update_device_health_issues(
                 is_fixable=False,
                 is_persistent=False,
                 severity=ir.IssueSeverity.WARNING,
-                translation_key=issue_key,
+                translation_key=translation_key or issue_key,
                 translation_placeholders=placeholders or {},
             )
         else:
@@ -227,22 +233,28 @@ def async_update_device_health_issues(
         maint_due = timer_due or api_alert
         if maint_due:
             if timer_due and api_alert and hours_since is not None:
-                reason = (
-                    f"Mobile Link maintenance alert is active and {hours_since:.1f} h "
-                    f"logged since last service (interval: {service_interval_hours} h)"
-                )
+                maint_translation_key = TRANSLATION_KEY_MAINTENANCE_DUE_BOTH
+                maint_placeholders = {
+                    "device_name": device_name,
+                    "hours_since": f"{hours_since:.1f}",
+                    "interval_hours": str(service_interval_hours),
+                }
             elif timer_due and hours_since is not None:
-                reason = (
-                    f"{hours_since:.1f} h logged since last service "
-                    f"(interval: {service_interval_hours} h)"
-                )
+                maint_translation_key = TRANSLATION_KEY_MAINTENANCE_DUE_TIMER
+                maint_placeholders = {
+                    "device_name": device_name,
+                    "hours_since": f"{hours_since:.1f}",
+                    "interval_hours": str(service_interval_hours),
+                }
             else:
-                reason = "Mobile Link maintenance alert is active"
+                maint_translation_key = TRANSLATION_KEY_MAINTENANCE_DUE_ALERT
+                maint_placeholders = {"device_name": device_name}
             _sync_issue(
                 ISSUE_MAINTENANCE_DUE,
                 device_id,
                 True,
-                {"device_name": device_name, "reason": reason},
+                maint_placeholders,
+                translation_key=maint_translation_key,
             )
         else:
             _sync_issue(ISSUE_MAINTENANCE_DUE, device_id, False)

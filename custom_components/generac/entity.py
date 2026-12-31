@@ -1,4 +1,4 @@
-"""Generac entity base classes and friendly-name helpers."""
+"""Generac entity base classes."""
 import logging
 from typing import ClassVar
 
@@ -17,34 +17,24 @@ from .models import Item
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
-
-_ENTITY_WORDS = {
-    "id": "ID",
-    "ssid": "SSID",
-}
-
-
-def parse_entity_name(entity_key: str) -> str:
-    """Convert a stable entity key into a readable label."""
-    return " ".join(
-        _ENTITY_WORDS.get(word, word.capitalize()) for word in entity_key.split("_")
-    )
-
-
 _EMPTY_ITEM = Item(apparatus=Apparatus(), apparatusDetail=ApparatusDetail(), empty=True)
 
 
 class GeneracEntity(CoordinatorEntity[GeneracDataUpdateCoordinator]):
-    """Base entity with stable registry IDs and readable display names."""
+    """Base entity with stable registry IDs and translated display names."""
 
     _attr_has_entity_name = True
 
-    # Stable suffix of the entity registry unique_id. Set explicitly on every
-    # entity class and never derive it from the class name: changing it
-    # orphans the user's existing entity and creates a duplicate.
+    # Stable suffix of the entity registry unique_id and entity translation_key.
+    # Set explicitly on every entity class and never derive it from the class
+    # name: changing it orphans the user's existing entity and creates a duplicate.
     entity_key: ClassVar[str]
-    # Display label when the one derived from entity_key reads poorly.
-    entity_label: ClassVar[str | None] = None
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Bind _attr_translation_key to entity_key on each concrete entity class."""
+        super().__init_subclass__(**kwargs)
+        if "entity_key" in vars(cls) and "_attr_translation_key" not in vars(cls):
+            cls._attr_translation_key = cls.entity_key
 
     def __init__(
         self,
@@ -67,11 +57,6 @@ class GeneracEntity(CoordinatorEntity[GeneracDataUpdateCoordinator]):
             f"{self.config_entry.entry_id}_{self.device_id}_"
             f"{DEFAULT_NAME}_{self.device_id}_{self.entity_key}"
         )
-
-    @property
-    def name(self):
-        """Return the entity label; Home Assistant prefixes the device name."""
-        return self.entity_label or parse_entity_name(self.entity_key)
 
     @property
     def device_info(self):

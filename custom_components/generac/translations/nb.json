@@ -42,7 +42,28 @@
       },
       "mfa": {
         "title": "To-faktor-autentisering",
-        "description": "Generac-kontoen din krever en bekreftelseskode. Skriv inn koden sendt til deg via {method}.",
+        "description": "Generac-kontoen din krever en bekreftelseskode. Skriv inn koden fra den andre faktoren din.",
+        "data": {
+          "mfa_code": "Bekreftelseskode"
+        }
+      },
+      "mfa_sms": {
+        "title": "To-faktor-autentisering",
+        "description": "Generac-kontoen din krever en bekreftelseskode. Skriv inn koden som ble sendt på SMS.",
+        "data": {
+          "mfa_code": "Bekreftelseskode"
+        }
+      },
+      "mfa_otp": {
+        "title": "To-faktor-autentisering",
+        "description": "Generac-kontoen din krever en bekreftelseskode. Skriv inn koden fra autentiseringsappen din.",
+        "data": {
+          "mfa_code": "Bekreftelseskode"
+        }
+      },
+      "mfa_email": {
+        "title": "To-faktor-autentisering",
+        "description": "Generac-kontoen din krever en bekreftelseskode. Skriv inn koden som ble sendt til e-posten din.",
         "data": {
           "mfa_code": "Bekreftelseskode"
         }
@@ -122,9 +143,17 @@
       "title": "Generator {device_name} gikk glipp av planlagt testkjøring",
       "description": "Generatoren {device_name} har ikke registrert noen kjøre- eller testkjøringssyklus på {days_since} dager (varselintervall: {interval_days} dager). Kontroller at generatoren står i Auto-modus og sjekk testkjøringsplanen og Mobile Link-tilkoblingen."
     },
-    "maintenance_due": {
+    "maintenance_due_both": {
       "title": "Vedlikehold forfaller for {device_name}",
-      "description": "Generatoren {device_name} krever planlagt vedlikehold ({reason}). Etter utført service på generatoren, trykk på **Reset Maintenance Timer** på enhetssiden for å tilbakestille nedtellingen."
+      "description": "Generatoren {device_name} krever planlagt vedlikehold: vedlikeholdsvarselet fra Mobile Link er aktivt, og det er registrert {hours_since} t siden siste service (intervall: {interval_hours} t). Etter utført service på generatoren, trykk på **Tilbakestill vedlikeholdsteller** og **Fjern vedlikeholdsvarsel** på enhetssiden."
+    },
+    "maintenance_due_timer": {
+      "title": "Vedlikehold forfaller for {device_name}",
+      "description": "Generatoren {device_name} krever planlagt vedlikehold: det er registrert {hours_since} t siden siste service (intervall: {interval_hours} t). Etter utført service på generatoren, trykk på **Tilbakestill vedlikeholdsteller** på enhetssiden for å tilbakestille nedtellingen."
+    },
+    "maintenance_due_alert": {
+      "title": "Vedlikehold forfaller for {device_name}",
+      "description": "Generatoren {device_name} krever planlagt vedlikehold: vedlikeholdsvarselet fra Mobile Link er aktivt. Etter utført service på generatoren, trykk på **Fjern vedlikeholdsvarsel** på enhetssiden for å fjerne varselet."
     },
     "subscription_dunning": {
       "title": "Faktureringsproblem for Mobile Link-abonnementet til {device_name}",
@@ -167,6 +196,159 @@
     },
     "clear_maintenance_alert_failed": {
       "message": "Kunne ikke fjerne vedlikeholdsvarselet. Sjekk Home Assistant-loggene for detaljer."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "active_vpp_event": {
+        "name": "Aktiv VPP-hendelse"
+      },
+      "enrolled_in_vpp": {
+        "name": "Registrert i VPP"
+      },
+      "has_maintenance_alert": {
+        "name": "Vedlikeholdsvarsel"
+      },
+      "is_connected": {
+        "name": "Tilkoblet"
+      },
+      "is_connecting": {
+        "name": "Kobler til"
+      },
+      "missed_exercise": {
+        "name": "Uteblitt testkjøring"
+      },
+      "show_warning": {
+        "name": "Advarsel"
+      },
+      "subscription_dunning": {
+        "name": "Faktureringsvarsel for abonnement"
+      }
+    },
+    "button": {
+      "boost_polling": {
+        "name": "Boost-avstemning ved strømbrudd"
+      },
+      "clear_maintenance_alert": {
+        "name": "Fjern vedlikeholdsvarsel"
+      },
+      "reset_service_timer": {
+        "name": "Tilbakestill vedlikeholdsteller"
+      }
+    },
+    "image": {
+      "hero_image": {
+        "name": "Hovedbilde"
+      }
+    },
+    "sensor": {
+      "activation_date": {
+        "name": "Aktiveringsdato"
+      },
+      "address": {
+        "name": "Adresse"
+      },
+      "battery_level": {
+        "name": "Batterinivå"
+      },
+      "battery_voltage": {
+        "name": "Batterispenning"
+      },
+      "capacity": {
+        "name": "Kapasitet"
+      },
+      "connection_time": {
+        "name": "Tilkoblingstidspunkt"
+      },
+      "dealer_email": {
+        "name": "Forhandlerens e-post"
+      },
+      "dealer_name": {
+        "name": "Forhandlerens navn"
+      },
+      "dealer_phone": {
+        "name": "Forhandlerens telefon"
+      },
+      "device_battery_level": {
+        "name": "Enhetens batterinivå"
+      },
+      "device_ssid": {
+        "name": "Enhetens SSID"
+      },
+      "device_type": {
+        "name": "Enhetstype"
+      },
+      "error_code": {
+        "name": "Feilkode"
+      },
+      "estimated_runtime": {
+        "name": "Estimert gjenværende driftstid"
+      },
+      "exercise_minutes": {
+        "name": "Varighet på testkjøring"
+      },
+      "fuel_level": {
+        "name": "Drivstoffnivå"
+      },
+      "fuel_type": {
+        "name": "Drivstofftype"
+      },
+      "hours_until_service": {
+        "name": "Timer til service"
+      },
+      "last_event": {
+        "name": "Siste hendelse"
+      },
+      "last_reading": {
+        "name": "Siste avlesning"
+      },
+      "last_seen": {
+        "name": "Sist sett"
+      },
+      "model_number": {
+        "name": "Modellnummer"
+      },
+      "next_maintenance_date": {
+        "name": "Neste planlagte vedlikehold"
+      },
+      "orientation": {
+        "name": "Orientering"
+      },
+      "outdoor_temperature": {
+        "name": "Utetemperatur"
+      },
+      "panel_id": {
+        "name": "Panel-ID"
+      },
+      "protection_time": {
+        "name": "Beskyttelsestid"
+      },
+      "remaining_fuel": {
+        "name": "Gjenværende drivstoff"
+      },
+      "run_time": {
+        "name": "Driftstid"
+      },
+      "serial_number": {
+        "name": "Serienummer"
+      },
+      "signal_strength": {
+        "name": "Signalstyrke"
+      },
+      "status": {
+        "name": "Status"
+      },
+      "status_label": {
+        "name": "Statusetikett"
+      },
+      "status_text": {
+        "name": "Statustekst"
+      }
+    },
+    "weather": {
+      "weather": {
+        "name": "Vær"
+      }
     }
   }
 }
