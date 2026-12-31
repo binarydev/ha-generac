@@ -1,4 +1,5 @@
 """Sensor platform for generac."""
+import math
 import re
 from datetime import date
 from datetime import datetime
@@ -27,6 +28,7 @@ from .entity import GeneracEntity
 from .models import ApparatusDetailsPropertyType
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
+from .models import GeneratorFuelType
 from .models import Item
 from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
@@ -83,6 +85,22 @@ _FUEL_TYPE_KEYS: dict[str, str] = {
     "oil": "heating_oil",
 }
 
+_GENERATOR_FUEL_TYPE_KEYS: dict[str, str] = {
+    str(int(GeneratorFuelType.LIQUID_PROPANE)): "propane",
+    str(int(GeneratorFuelType.NATURAL_GAS)): "natural_gas",
+    str(int(GeneratorFuelType.DIESEL)): "diesel",
+}
+
+# Yellowstone oil level codes (detail property 130):
+# 0/4 = Fault, 1 = Low, 2/3 = Good.
+_OIL_LEVEL_KEYS: dict[str, str] = {
+    "0": "fault",
+    "1": "low",
+    "2": "good",
+    "3": "good",
+    "4": "fault",
+}
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
@@ -134,6 +152,18 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
         ]
         if _generator_fuel_level(item) is not None:
             lst.append(FuelLevelSensor)
+        if _generator_fuel_type(item) is not None:
+            lst.append(FuelTypeSensor)
+        if (
+            _detail_property_enum(
+                item, ApparatusDetailsPropertyType.OIL_LEVEL, _OIL_LEVEL_KEYS
+            )
+            is not None
+        ):
+            lst.append(OilLevelSensor)
+        for prop_type, sensor_cls in _CONDITIONAL_GENERATOR_DETAIL_SENSORS:
+            if _detail_property_text(item, prop_type) is not None:
+                lst.append(sensor_cls)
     elif item.apparatus.type == DEVICE_TYPE_PROPANE_MONITOR:
         lst = [
             StatusSensor,
@@ -214,6 +244,50 @@ def _generator_fuel_level(item: Item) -> float | None:
     if level is None or level < 0 or level > 100:
         return None
     return level
+
+
+_MAX_PROPERTY_TEXT_LENGTH = 255
+
+
+def _detail_property_text(item: Item, property_type: int) -> str | None:
+    """Return a detail property value as a non-empty trimmed string, or None."""
+    val = get_detail_property_value(item, property_type)
+    if val is None or isinstance(val, (bool, dict, list)):
+        return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    cleaned = str(val).strip()
+    if not cleaned:
+        return None
+    return cleaned[:_MAX_PROPERTY_TEXT_LENGTH]
+
+
+def _detail_property_enum(
+    item: Item, property_type: int, mapping: dict[str, str]
+) -> str | None:
+    """Return a mapped enum translation key for a detail property, or None."""
+    val = get_detail_property_value(item, property_type)
+    if isinstance(val, float) and math.isfinite(val) and val.is_integer():
+        raw = str(int(val))
+    else:
+        raw = _detail_property_text(item, property_type)
+    if raw is None:
+        return None
+    return mapping.get(raw)
+
+
+def _generator_fuel_type(item: Item) -> str | None:
+    """Return normalized generator fuel type enum key (detail property 88), or None."""
+    mapped = _detail_property_enum(
+        item, ApparatusDetailsPropertyType.FUEL_TYPE, _GENERATOR_FUEL_TYPE_KEYS
+    )
+    if mapped is not None:
+        return mapped
+    raw = _detail_property_text(item, ApparatusDetailsPropertyType.FUEL_TYPE)
+    if raw is None:
+        return None
+    normalized = re.sub(r"[\s_-]+", " ", raw.lower())
+    return _FUEL_TYPE_KEYS.get(normalized)
 
 
 def _remaining_gallons(item: Item) -> float | None:
@@ -601,7 +675,7 @@ class CapacitySensor(GeneracEntity, SensorEntity):
 
 
 class FuelTypeSensor(GeneracEntity, SensorEntity):
-    """generac Sensor class."""
+    """Fuel type reported for propane monitors and generators."""
 
     entity_key = "fuel_type"
 
@@ -614,9 +688,29 @@ class FuelTypeSensor(GeneracEntity, SensorEntity):
         "heating_oil",
     ]
 
+    def __init__(
+        self,
+        coordinator: GeneracDataUpdateCoordinator,
+        config_entry: ConfigEntry,
+        device_id: str,
+        item: Item,
+    ) -> None:
+        """Initialize the fuel type sensor and remember its device type."""
+        super().__init__(coordinator, config_entry, device_id, item)
+        self._device_type = item.apparatus.type
+
+    @property
+    def _effective_device_type(self) -> int | None:
+        """Return current apparatus type, falling back to initial type when empty."""
+        return (
+            self.aparatus.type if self.aparatus.type is not None else self._device_type
+        )
+
     @property
     def native_value(self):
-        """Return the state of the sensor."""
+        """Return the fuel type translation key."""
+        if self._effective_device_type == DEVICE_TYPE_GENERATOR:
+            return _generator_fuel_type(self.item)
         raw = get_prop_value(self.aparatus_detail.tuProperties, 0, None)
         if raw is None:
             return "propane"
@@ -624,6 +718,78 @@ class FuelTypeSensor(GeneracEntity, SensorEntity):
         if not normalized:
             return "propane"
         return _FUEL_TYPE_KEYS.get(normalized)
+
+
+class OilLevelSensor(GeneracEntity, SensorEntity):
+    """Generator oil level reported by Mobile Link."""
+
+    entity_key = "oil_level"
+
+    device_class = SensorDeviceClass.ENUM
+    options = ["good", "low", "fault"]
+    _attr_icon = "mdi:oil-level"
+
+    @property
+    def native_value(self):
+        """Return the reported oil level translation key."""
+        return _detail_property_enum(
+            self.item, ApparatusDetailsPropertyType.OIL_LEVEL, _OIL_LEVEL_KEYS
+        )
+
+
+class WifiNameSensor(GeneracEntity, SensorEntity):
+    """Wi-Fi station SSID reported by Mobile Link."""
+
+    entity_key = "wifi_name"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:wifi"
+
+    @property
+    def native_value(self):
+        """Return the Wi-Fi station name."""
+        return _detail_property_text(self.item, ApparatusDetailsPropertyType.WIFI_NAME)
+
+
+class G3FirmwareVersionSensor(GeneracEntity, SensorEntity):
+    """G3 controller firmware version reported by Mobile Link."""
+
+    entity_key = "g3_firmware_version"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:chip"
+
+    @property
+    def native_value(self):
+        """Return the G3 firmware version."""
+        return _detail_property_text(
+            self.item, ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION
+        )
+
+
+class WifiStationStatusSensor(GeneracEntity, SensorEntity):
+    """Wi-Fi station connection status reported by Mobile Link."""
+
+    entity_key = "wifi_station_status"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:wifi-check"
+
+    @property
+    def native_value(self):
+        """Return the Wi-Fi station status."""
+        return _detail_property_text(
+            self.item, ApparatusDetailsPropertyType.WIFI_STATION_STATUS
+        )
+
+
+_CONDITIONAL_GENERATOR_DETAIL_SENSORS: tuple[
+    tuple[ApparatusDetailsPropertyType, Type[GeneracEntity]], ...
+] = (
+    (ApparatusDetailsPropertyType.WIFI_NAME, WifiNameSensor),
+    (ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION, G3FirmwareVersionSensor),
+    (ApparatusDetailsPropertyType.WIFI_STATION_STATUS, WifiStationStatusSensor),
+)
 
 
 class OrientationSensor(GeneracEntity, SensorEntity):

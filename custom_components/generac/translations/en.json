@@ -305,6 +305,9 @@
           "heating_oil": "Heating Oil"
         }
       },
+      "g3_firmware_version": {
+        "name": "G3 Firmware Version"
+      },
       "hours_until_service": {
         "name": "Hours Until Service"
       },
@@ -322,6 +325,14 @@
       },
       "next_maintenance_date": {
         "name": "Next Scheduled Maintenance"
+      },
+      "oil_level": {
+        "name": "Oil Level",
+        "state": {
+          "fault": "Fault",
+          "good": "Good",
+          "low": "Low"
+        }
       },
       "orientation": {
         "name": "Orientation"
@@ -368,6 +379,12 @@
       },
       "status_text": {
         "name": "Status Text"
+      },
+      "wifi_name": {
+        "name": "Wi-Fi Name"
+      },
+      "wifi_station_status": {
+        "name": "Wi-Fi Station Status"
       }
     },
     "weather": {

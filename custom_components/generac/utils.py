@@ -29,13 +29,28 @@ def entry_options(entry: ConfigEntry | None) -> Mapping[str, Any]:
     return options if isinstance(options, Mapping) else {}
 
 
+def _matches_property_type(prop_type: Any, expected: int) -> bool:
+    """Return True if a property type code matches expected (int or numeric string)."""
+    if isinstance(prop_type, bool):
+        return False
+    if isinstance(prop_type, int):
+        return prop_type == expected
+    if isinstance(prop_type, str):
+        return prop_type.strip() == str(int(expected))
+    return False
+
+
 def get_detail_property_value(item: Item, property_type: int) -> Any:
     """Return a detail property value by its Mobile Link type code."""
     props = getattr(getattr(item, "apparatusDetail", None), "properties", None)
     if props is None:
         return None
     return next(
-        (prop.value for prop in props if prop.type == property_type),
+        (
+            prop.value
+            for prop in props
+            if _matches_property_type(prop.type, property_type)
+        ),
         None,
     )
 

@@ -53,11 +53,16 @@ def test_get_detail_property_value() -> None:
             properties=[
                 ApparatusDetail.Property(name="Run Hours", value="42.5", type=71),
                 ApparatusDetail.Property(name="Battery", value=13.2, type=70),
+                ApparatusDetail.Property(name="Fuel Type", value="1", type=" 88 "),
+                ApparatusDetail.Property(name="Bool Type", value="bad", type=True),
+                ApparatusDetail.Property(name="None Type", value="bad", type=None),
             ]
         ),
     )
     assert get_detail_property_value(item, 71) == "42.5"
     assert get_detail_property_value(item, 70) == 13.2
+    assert get_detail_property_value(item, 88) == "1"
+    assert get_detail_property_value(item, 1) is None
     assert get_detail_property_value(item, 95) is None
 
 

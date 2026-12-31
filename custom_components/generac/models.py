@@ -49,6 +49,7 @@ class ApparatusDetailsPropertyType(IntEnum):
     BATTERY_VOLTAGE = 70
     ENGINE_HOURS = 71
     FUEL_LEVEL = 74
+    FUEL_TYPE = 88
     EXERCISE_MINUTES = 95
     OIL_LEVEL = 130
     SERVICE_SCHEDULE_C_REMAINING_HOURS = 134
@@ -56,6 +57,14 @@ class ApparatusDetailsPropertyType(IntEnum):
     WIFI_NAME = 136
     G3_FIRMWARE_VERSION = 137
     WIFI_STATION_STATUS = 138
+
+
+class GeneratorFuelType(IntEnum):
+    """Mobile Link generator fuel type codes (detail property 88)."""
+
+    LIQUID_PROPANE = 0
+    NATURAL_GAS = 1
+    DIESEL = 2
 
 
 class SubscriptionType(IntEnum):

@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
 from .coordinator import GeneracDataUpdateCoordinator
+from .models import ApparatusDetailsPropertyType
 
 
 async def async_get_config_entry_diagnostics(
@@ -90,10 +91,34 @@ _REDACTED_KEYS = {
     "localizedAddress",
 }
 
+_REDACTED_DETAIL_PROPERTY_TYPES = {
+    int(ApparatusDetailsPropertyType.WIFI_NAME),
+}
+_REDACTED_DETAIL_PROPERTY_TYPE_STRS = {
+    str(prop_type) for prop_type in _REDACTED_DETAIL_PROPERTY_TYPES
+}
+
+
+def _is_redacted_property_entry(data: dict) -> bool:
+    """Return True if a serialized property dict holds a sensitive value."""
+    if "value" not in data:
+        return False
+    prop_type = data.get("type")
+    if isinstance(prop_type, bool):
+        return False
+    if isinstance(prop_type, int):
+        return prop_type in _REDACTED_DETAIL_PROPERTY_TYPES
+    if isinstance(prop_type, str):
+        return prop_type.strip() in _REDACTED_DETAIL_PROPERTY_TYPE_STRS
+    return False
+
 
 def redact_dict(data: dict, redact_all: bool) -> dict:
+    redact_property_value = _is_redacted_property_entry(data)
     return {
-        k: redact(v, True) if k in _REDACTED_KEYS else redact(v, redact_all)
+        k: redact(v, True)
+        if k in _REDACTED_KEYS or (redact_property_value and k == "value")
+        else redact(v, redact_all)
         for k, v in data.items()
     }
 

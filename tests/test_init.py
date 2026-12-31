@@ -714,6 +714,7 @@ def test_translations_parity_and_options_coverage():
         "status": set(sensor.StatusSensor.options),
         "device_type": set(sensor.DeviceTypeSensor.options),
         "fuel_type": set(sensor.FuelTypeSensor.options),
+        "oil_level": set(sensor.OilLevelSensor.options),
     }
 
     for path in sorted(translations_dir.glob("*.json")):

@@ -305,6 +305,9 @@
           "heating_oil": "Fyringsolje"
         }
       },
+      "g3_firmware_version": {
+        "name": "G3-fastvareversjon"
+      },
       "hours_until_service": {
         "name": "Timer til service"
       },
@@ -322,6 +325,14 @@
       },
       "next_maintenance_date": {
         "name": "Neste planlagte vedlikehold"
+      },
+      "oil_level": {
+        "name": "Oljenivå",
+        "state": {
+          "fault": "Feil",
+          "good": "Godt",
+          "low": "Lavt"
+        }
       },
       "orientation": {
         "name": "Orientering"
@@ -368,6 +379,12 @@
       },
       "status_text": {
         "name": "Statustekst"
+      },
+      "wifi_name": {
+        "name": "Wi-Fi-navn"
+      },
+      "wifi_station_status": {
+        "name": "Wi-Fi-stasjonsstatus"
       }
     },
     "weather": {

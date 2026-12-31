@@ -305,6 +305,9 @@
           "heating_oil": "Óleo de aquecimento"
         }
       },
+      "g3_firmware_version": {
+        "name": "Versão do firmware G3"
+      },
       "hours_until_service": {
         "name": "Horas até à manutenção"
       },
@@ -322,6 +325,14 @@
       },
       "next_maintenance_date": {
         "name": "Próxima manutenção agendada"
+      },
+      "oil_level": {
+        "name": "Nível de óleo",
+        "state": {
+          "fault": "Falha",
+          "good": "Bom",
+          "low": "Baixo"
+        }
       },
       "orientation": {
         "name": "Orientação"
@@ -368,6 +379,12 @@
       },
       "status_text": {
         "name": "Texto de estado"
+      },
+      "wifi_name": {
+        "name": "Nome Wi-Fi"
+      },
+      "wifi_station_status": {
+        "name": "Estado da estação Wi-Fi"
       }
     },
     "weather": {
