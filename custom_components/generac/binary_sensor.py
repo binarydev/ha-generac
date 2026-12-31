@@ -57,7 +57,6 @@ class GeneracConnectedSensor(GeneracEntity, BinarySensorEntity):
     """generac binary_sensor class."""
 
     entity_key = "is_connected"
-    entity_label = "Connected"
 
     @property
     def device_class(self):
@@ -74,7 +73,6 @@ class GeneracConnectingSensor(GeneracEntity, BinarySensorEntity):
     """generac binary_sensor class."""
 
     entity_key = "is_connecting"
-    entity_label = "Connecting"
 
     @property
     def device_class(self):
@@ -91,7 +89,6 @@ class GeneracMaintenanceAlertSensor(GeneracEntity, BinarySensorEntity):
     """generac binary_sensor class."""
 
     entity_key = "has_maintenance_alert"
-    entity_label = "Maintenance Alert"
 
     @property
     def device_class(self):
@@ -108,7 +105,6 @@ class GeneracWarningSensor(GeneracEntity, BinarySensorEntity):
     """generac binary_sensor class."""
 
     entity_key = "show_warning"
-    entity_label = "Warning"
 
     @property
     def device_class(self):
@@ -125,7 +121,6 @@ class GeneracMissedExerciseSensor(GeneracEntity, BinarySensorEntity):
     """Binary sensor indicating whether scheduled exercise appears overdue."""
 
     entity_key = "missed_exercise"
-    entity_label = "Missed Exercise"
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
@@ -139,7 +134,6 @@ class GeneracVppEnrolledSensor(GeneracEntity, BinarySensorEntity):
     """Whether the generator is enrolled in a Virtual Power Plant program."""
 
     entity_key = "enrolled_in_vpp"
-    entity_label = "VPP Enrolled"
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -153,7 +147,6 @@ class GeneracActiveVppEventSensor(GeneracEntity, BinarySensorEntity):
     """Whether a Virtual Power Plant dispatch event is currently active."""
 
     entity_key = "active_vpp_event"
-    entity_label = "Active VPP Event"
 
     @property
     def is_on(self):
@@ -165,7 +158,6 @@ class GeneracSubscriptionDunningSensor(GeneracEntity, BinarySensorEntity):
     """Whether the Mobile Link subscription is in billing dunning."""
 
     entity_key = "subscription_dunning"
-    entity_label = "Subscription Billing Alert"
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC

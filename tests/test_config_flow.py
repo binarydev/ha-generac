@@ -734,7 +734,7 @@ async def test_abandoned_mfa_flow_closes_login_session(hass: HomeAssistant) -> N
             {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "hunter2"},
         )
     assert result2["type"] == "form"
-    assert result2["step_id"] == "mfa"
+    assert result2["step_id"] == "mfa_sms"
 
     hass.config_entries.flow.async_abort(result["flow_id"])
     await hass.async_block_till_done()
@@ -888,7 +888,7 @@ async def test_reconfigure_persists_active_scan_interval_with_mfa(
             },
         )
     assert result2["type"] == "form"
-    assert result2["step_id"] == "mfa"
+    assert result2["step_id"] == "mfa_otp"
 
     with patch("custom_components.generac.async_setup_entry", return_value=True), patch(
         "custom_components.generac.async_unload_entry", return_value=True
@@ -1228,7 +1228,7 @@ async def test_reconfigure_entry_removed_mid_mfa_aborts(
             {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
         )
     assert result2["type"] == "form"
-    assert result2["step_id"] == "mfa"
+    assert result2["step_id"] == "mfa_otp"
 
     with patch.object(hass.config_entries, "async_get_entry", return_value=None):
         result3 = await hass.config_entries.flow.async_configure(
@@ -1313,8 +1313,8 @@ async def test_reauth_flow_with_mfa_updates_tokens_without_password(
             {CONF_PASSWORD: "new-pw", CONF_REMEMBER_PASSWORD: True},
         )
     assert result2["type"] == "form"
-    assert result2["step_id"] == "mfa"
-    assert result2["description_placeholders"]["method"] == "a text message (SMS)"
+    assert result2["step_id"] == "mfa_sms"
+    assert "method" not in (result2.get("description_placeholders") or {})
 
     with patch("custom_components.generac.async_setup_entry", return_value=True):
         result3 = await hass.config_entries.flow.async_configure(
@@ -1367,13 +1367,13 @@ async def test_user_flow_mfa_retries_chained_factor_and_completes(
             },
         )
     assert mfa_form["type"] == "form"
-    assert mfa_form["step_id"] == "mfa"
+    assert mfa_form["step_id"] == "mfa_sms"
 
     bad_code = await hass.config_entries.flow.async_configure(
         mfa_form["flow_id"], {CONF_MFA_CODE: "000000"}
     )
     assert bad_code["type"] == "form"
-    assert bad_code["step_id"] == "mfa"
+    assert bad_code["step_id"] == "mfa_sms"
     assert bad_code["errors"] == {"base": "mfa_invalid"}
 
     net_err = await hass.config_entries.flow.async_configure(
@@ -1392,7 +1392,7 @@ async def test_user_flow_mfa_retries_chained_factor_and_completes(
         mfa_form["flow_id"], {CONF_MFA_CODE: "333333"}
     )
     assert chained["type"] == "form"
-    assert chained["step_id"] == "mfa"
+    assert chained["step_id"] == "mfa_email"
     assert chained["errors"] == {}
 
     with patch("custom_components.generac.async_setup_entry", return_value=True):
@@ -1406,6 +1406,45 @@ async def test_user_flow_mfa_retries_chained_factor_and_completes(
     assert done["data"][CONF_REFRESH_TOKEN] == "mfa-user-rt"
     assert CONF_PASSWORD not in done["data"]
     flow2.submit_mfa_code.assert_awaited_once_with("444444")
+
+
+async def test_user_flow_mfa_unknown_factor_uses_generic_mfa_step(
+    hass: HomeAssistant,
+) -> None:
+    """An unrecognized MFA factor falls back to the generic translated mfa step."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+
+    login_flow = MagicMock()
+    login_flow.mfa_type = "custom_factor"
+    login_flow.submit_mfa_code = AsyncMock(
+        return_value=_mock_auth(refresh_token="mfa-generic-rt")
+    )
+
+    with patch(
+        "custom_components.generac.config_flow.GeneracAuth.login",
+        AsyncMock(
+            side_effect=MfaRequiredError(
+                login_flow, "custom_factor", "https://x", "state"
+            )
+        ),
+    ):
+        mfa_form = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
+        )
+    assert mfa_form["type"] == "form"
+    assert mfa_form["step_id"] == "mfa"
+
+    with patch("custom_components.generac.async_setup_entry", return_value=True):
+        done = await hass.config_entries.flow.async_configure(
+            mfa_form["flow_id"], {CONF_MFA_CODE: "999999"}
+        )
+        await hass.async_block_till_done()
+
+    assert done["type"] == "create_entry"
+    assert done["data"][CONF_REFRESH_TOKEN] == "mfa-generic-rt"
 
 
 @pytest.mark.parametrize(
@@ -1438,7 +1477,7 @@ async def test_mfa_terminal_errors_discard_flow_and_abort(
             result["flow_id"],
             {CONF_USERNAME: "user@example.com", CONF_PASSWORD: "pw"},
         )
-    assert mfa_form["step_id"] == "mfa"
+    assert mfa_form["step_id"] == "mfa_otp"
 
     aborted = await hass.config_entries.flow.async_configure(
         mfa_form["flow_id"], {CONF_MFA_CODE: "123456"}

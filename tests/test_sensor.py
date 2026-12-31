@@ -153,7 +153,7 @@ async def test_status_sensor(hass):
     item = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
     sensor = StatusSensor(coordinator, entry, "12345", item)
     assert sensor.native_value == "Ready"
-    assert sensor.name == "Status"
+    assert sensor.translation_key == "status"
     assert sensor.device_class == "enum"
     assert sensor.icon == "mdi:power"
 
@@ -386,7 +386,7 @@ async def test_exercise_duration_sensor(hass):
     sensor = ExerciseMinutesSensor(MagicMock(), MagicMock(), "12345", item)
     assert sensor.native_value == 12.0
     assert sensor.native_unit_of_measurement == "min"
-    assert sensor.name == "Exercise Duration"
+    assert sensor.translation_key == "exercise_minutes"
 
     item.apparatusDetail.properties = [MagicMock(type=95, value={"bad": 1})]
     assert sensor.native_value is None
@@ -457,27 +457,24 @@ def test_sensor_selection_propane_monitor():
 
 
 def test_friendly_names_and_stable_unique_ids():
-    """Labels are readable; unique_ids keep the historical technical suffix."""
+    """Entities use translation_key and keep the historical unique_id suffix."""
     entry = MagicMock()
     entry.entry_id = "entry"
     item = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
     cases = {
-        LastReadingDateSensor: ("Last Reading", "last_reading"),
-        DeviceSsidSensor: ("Device SSID", "device_ssid"),
-        PanelIDSensor: ("Panel ID", "panel_id"),
-        RunTimeSensor: ("Run Time", "run_time"),
-        DeviceBatteryLevelSensor: ("Device Battery Level", "device_battery_level"),
-        ErrorCodeSensor: ("Error Code", "error_code"),
-        RemainingFuelSensor: ("Remaining Fuel", "remaining_fuel"),
-        EstimatedRuntimeSensor: (
-            "Estimated Runtime Remaining",
-            "estimated_runtime",
-        ),
+        LastReadingDateSensor: "last_reading",
+        DeviceSsidSensor: "device_ssid",
+        PanelIDSensor: "panel_id",
+        RunTimeSensor: "run_time",
+        DeviceBatteryLevelSensor: "device_battery_level",
+        ErrorCodeSensor: "error_code",
+        RemainingFuelSensor: "remaining_fuel",
+        EstimatedRuntimeSensor: "estimated_runtime",
     }
-    for cls, (label, suffix) in cases.items():
+    for cls, suffix in cases.items():
         sensor = cls(MagicMock(), entry, "9", item)
         assert sensor.has_entity_name is True
-        assert sensor.name == label
+        assert sensor.translation_key == suffix
         assert sensor.unique_id == f"entry_9_generac_9_{suffix}"
 
 
@@ -496,7 +493,7 @@ async def test_hours_until_service_sensor(hass):
 
     sensor = HoursUntilServiceSensor(coordinator, entry, "12345", gen)
     assert sensor.entity_key == "hours_until_service"
-    assert sensor.name == "Hours Until Service"
+    assert sensor.translation_key == "hours_until_service"
     assert sensor.device_class == "duration"
     assert sensor.native_unit_of_measurement == "h"
     assert sensor.state_class == "measurement"
@@ -872,7 +869,7 @@ async def test_generator_fuel_level_sensor(hass, raw, expected):
     assert sensor.state_class == SensorStateClass.MEASUREMENT
     assert sensor.entity_category is None
     assert sensor.icon == "mdi:fuel"
-    assert sensor.name == "Fuel Level"
+    assert sensor.translation_key == "fuel_level"
     assert sensor.unique_id == "entry_12345_generac_12345_fuel_level"
 
     # Propane monitors read tuProperties type 9 and ignore detail property 74.
@@ -1144,7 +1141,7 @@ def test_last_event_sensor_selection_and_attributes():
 
     sensor = LastEventSensor(MagicMock(), entry, "12345", gen)
     assert sensor.entity_key == "last_event"
-    assert sensor.name == "Last Event"
+    assert sensor.translation_key == "last_event"
     assert sensor.entity_category == EntityCategory.DIAGNOSTIC
     assert sensor.native_value == "Your generator is ready to run."
     attrs = sensor.extra_state_attributes
@@ -1258,7 +1255,7 @@ def test_next_maintenance_date_sensor_schedule_and_attributes():
 
     sensor = NextMaintenanceDateSensor(MagicMock(), entry, "12345", gen)
     assert sensor.entity_key == "next_maintenance_date"
-    assert sensor.name == "Next Scheduled Maintenance"
+    assert sensor.translation_key == "next_maintenance_date"
     assert sensor.device_class == SensorDeviceClass.DATE
     assert sensor.icon == "mdi:calendar-clock"
     assert sensor.entity_category is None

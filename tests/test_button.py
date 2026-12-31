@@ -72,7 +72,7 @@ async def test_reset_service_timer_button_unit() -> None:
     )
 
     assert btn.entity_key == "reset_service_timer"
-    assert btn.name == "Reset Maintenance Timer"
+    assert btn.translation_key == "reset_service_timer"
     assert btn.icon == "mdi:wrench-check"
     assert btn.unique_id == "entry1_12345_generac_12345_reset_service_timer"
 
@@ -90,7 +90,7 @@ async def test_outage_boost_button_metadata_and_press(hass: HomeAssistant) -> No
 
     btn = OutageBoostButton(coordinator, entry, "12345", item)
     assert btn.entity_key == "boost_polling"
-    assert btn.name == "Outage Boost Poll"
+    assert btn.translation_key == "boost_polling"
     assert btn.icon == "mdi:lightning-bolt-circle"
     assert btn.unique_id == "entry1_12345_generac_12345_boost_polling"
 
@@ -256,7 +256,7 @@ async def test_clear_maintenance_alert_button_unit() -> None:
     )
 
     assert btn.entity_key == "clear_maintenance_alert"
-    assert btn.name == "Clear Maintenance Alert"
+    assert btn.translation_key == "clear_maintenance_alert"
     assert btn.icon == "mdi:bell-check-outline"
     assert btn.unique_id == "entry1_12345_generac_12345_clear_maintenance_alert"
 

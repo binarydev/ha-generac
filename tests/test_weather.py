@@ -45,7 +45,7 @@ async def test_weather_sensor(hass):
     assert sensor.condition == "sunny"
     assert sensor.native_temperature == 72.0
     assert sensor.native_temperature_unit == "°F"
-    assert sensor.name == "Weather"
+    assert sensor.translation_key == "weather"
 
     # Test cloudy condition
     item = get_mock_item(7, 65.0, "C")

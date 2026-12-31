@@ -397,7 +397,6 @@ class ExerciseMinutesSensor(GeneracEntity, SensorEntity):
     """Exercise duration reported by Mobile Link."""
 
     entity_key = "exercise_minutes"
-    entity_label = "Exercise Duration"
 
     _attr_state_class = SensorStateClass.MEASUREMENT
     device_class = SensorDeviceClass.DURATION
@@ -501,7 +500,6 @@ class ErrorCodeSensor(GeneracEntity, SensorEntity):
     """Active generator fault or error code reported by Mobile Link."""
 
     entity_key = "error_code"
-    entity_label = "Error Code"
 
     _attr_icon = "mdi:alert-octagon-outline"
 
@@ -684,7 +682,6 @@ class RemainingFuelSensor(GeneracEntity, SensorEntity):
     """Estimated remaining propane fuel volume in gallons."""
 
     entity_key = "remaining_fuel"
-    entity_label = "Remaining Fuel"
 
     _attr_device_class = SensorDeviceClass.VOLUME_STORAGE
     _attr_native_unit_of_measurement = UnitOfVolume.GALLONS
@@ -702,7 +699,6 @@ class EstimatedRuntimeSensor(GeneracEntity, SensorEntity):
     """Estimated generator runtime remaining from stored propane fuel."""
 
     entity_key = "estimated_runtime"
-    entity_label = "Estimated Runtime Remaining"
 
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
@@ -761,7 +757,6 @@ class HoursUntilServiceSensor(GeneracEntity, SensorEntity):
     """Estimated runtime hours remaining until scheduled generator service."""
 
     entity_key = "hours_until_service"
-    entity_label = "Hours Until Service"
 
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
@@ -811,7 +806,6 @@ class LastEventSensor(GeneracEntity, SensorEntity):
     """Most recent generator status history event reported by Mobile Link."""
 
     entity_key = "last_event"
-    entity_label = "Last Event"
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:history"
@@ -969,7 +963,6 @@ class NextMaintenanceDateSensor(GeneracEntity, SensorEntity):
     """Earliest official scheduled maintenance date reported by Mobile Link."""
 
     entity_key = "next_maintenance_date"
-    entity_label = "Next Scheduled Maintenance"
 
     _attr_device_class = SensorDeviceClass.DATE
     _attr_icon = "mdi:calendar-clock"

@@ -45,7 +45,6 @@ class ResetServiceTimerButton(GeneracEntity, ButtonEntity):
     """Button to reset the generator's maintenance service interval baseline."""
 
     entity_key = "reset_service_timer"
-    entity_label = "Reset Maintenance Timer"
 
     _attr_icon = "mdi:wrench-check"
 
@@ -60,7 +59,6 @@ class ClearMaintenanceAlertButton(GeneracEntity, ButtonEntity):
     """Button to clear the active cloud maintenance alert in Mobile Link."""
 
     entity_key = "clear_maintenance_alert"
-    entity_label = "Clear Maintenance Alert"
 
     _attr_icon = "mdi:bell-check-outline"
 
@@ -73,7 +71,6 @@ class OutageBoostButton(GeneracEntity, ButtonEntity):
     """Button entity to manually trigger outage boost polling."""
 
     entity_key = "boost_polling"
-    entity_label = "Outage Boost Poll"
     _attr_icon = "mdi:lightning-bolt-circle"
 
     async def async_press(self) -> None:
