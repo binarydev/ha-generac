@@ -305,6 +305,9 @@
           "heating_oil": "Fioul"
         }
       },
+      "g3_firmware_version": {
+        "name": "Version du micrologiciel G3"
+      },
       "hours_until_service": {
         "name": "Heures avant entretien"
       },
@@ -322,6 +325,14 @@
       },
       "next_maintenance_date": {
         "name": "Prochain entretien programmé"
+      },
+      "oil_level": {
+        "name": "Niveau d'huile",
+        "state": {
+          "fault": "Défaut",
+          "good": "Bon",
+          "low": "Bas"
+        }
       },
       "orientation": {
         "name": "Orientation"
@@ -368,6 +379,12 @@
       },
       "status_text": {
         "name": "Texte d'état"
+      },
+      "wifi_name": {
+        "name": "Nom Wi-Fi"
+      },
+      "wifi_station_status": {
+        "name": "État de la station Wi-Fi"
       }
     },
     "weather": {

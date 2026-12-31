@@ -150,3 +150,51 @@ async def test_diagnostics_preserves_generator_fuel_properties(hass):
     ]
     assert "SN-DIESEL-1" not in str(diagnostics)
     assert "12345" not in str(diagnostics)
+
+
+async def test_diagnostics_redacts_wifi_name_property_and_preserves_others(hass):
+    """WiFiName detail property (type 136) value is redacted; other properties stay visible."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "12345": Item(
+            apparatus=Apparatus(apparatusId=12345, serialNumber="SN-WIFI-1"),
+            apparatusDetail=ApparatusDetail(
+                apparatusId=12345,
+                properties=[
+                    ApparatusDetail.Property(
+                        name="WIFI STATION SSID/Name",
+                        value="SecretHomeWiFi",
+                        type=136,
+                    ),
+                    ApparatusDetail.Property(
+                        name="WIFI STATION SSID/Name",
+                        value="SecretHomeWiFiStr",
+                        type="136",
+                    ),
+                    ApparatusDetail.Property(
+                        name="G3 Firmware Version", value="1.4.2", type=137
+                    ),
+                    ApparatusDetail.Property(
+                        name="Wifi Station Status", value="Connected", type=138
+                    ),
+                    ApparatusDetail.Property(name="Oil Level", value="OK", type=130),
+                ],
+            ),
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "test_entry_id"
+    hass.data = {"generac": {"test_entry_id": coordinator}}
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    props = diagnostics["data"]["device_0"]["apparatusDetail"]["properties"]
+    assert props == [
+        {"name": "WIFI STATION SSID/Name", "value": "REDACTED", "type": 136},
+        {"name": "WIFI STATION SSID/Name", "value": "REDACTED", "type": "136"},
+        {"name": "G3 Firmware Version", "value": "1.4.2", "type": 137},
+        {"name": "Wifi Station Status", "value": "Connected", "type": 138},
+        {"name": "Oil Level", "value": "OK", "type": 130},
+    ]
+    assert "SecretHomeWiFi" not in str(diagnostics)
+    assert "SecretHomeWiFiStr" not in str(diagnostics)

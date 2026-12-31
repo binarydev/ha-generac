@@ -10,6 +10,7 @@ from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusDetailsPropertyType
 from custom_components.generac.models import ApparatusStatus
 from custom_components.generac.models import Item
 from custom_components.generac.models import MaintenanceScheduleItem
@@ -34,12 +35,14 @@ from custom_components.generac.sensor import ExerciseMinutesSensor
 from custom_components.generac.sensor import format_timestamp
 from custom_components.generac.sensor import FuelLevelSensor
 from custom_components.generac.sensor import FuelTypeSensor
+from custom_components.generac.sensor import G3FirmwareVersionSensor
 from custom_components.generac.sensor import HoursUntilServiceSensor
 from custom_components.generac.sensor import LastEventSensor
 from custom_components.generac.sensor import LastReadingDateSensor
 from custom_components.generac.sensor import LastSeenSensor
 from custom_components.generac.sensor import ModelNumberSensor
 from custom_components.generac.sensor import NextMaintenanceDateSensor
+from custom_components.generac.sensor import OilLevelSensor
 from custom_components.generac.sensor import OrientationSensor
 from custom_components.generac.sensor import OutdoorTemperatureSensor
 from custom_components.generac.sensor import PanelIDSensor
@@ -52,6 +55,8 @@ from custom_components.generac.sensor import SignalStrengthSensor
 from custom_components.generac.sensor import StatusLabelSensor
 from custom_components.generac.sensor import StatusSensor
 from custom_components.generac.sensor import StatusTextSensor
+from custom_components.generac.sensor import WifiNameSensor
+from custom_components.generac.sensor import WifiStationStatusSensor
 from custom_components.generac.utils import get_active_error_code
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.sensor.const import SensorStateClass
@@ -1481,3 +1486,208 @@ def test_next_maintenance_date_sensor_dedup_tiebreak_and_formats():
     assert sensor.extra_state_attributes["next_maintenance_type"] == "Schedule A"
     gen.maintenanceSchedule = [item_a, item_b]
     assert sensor.extra_state_attributes["next_maintenance_type"] == "Schedule A"
+
+
+def test_additional_generator_detail_property_sensors_conditional():
+    """Additional generator detail property sensors register only when present and non-empty."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    baseline = sensors(gen)
+    for cls in (
+        FuelTypeSensor,
+        OilLevelSensor,
+        WifiNameSensor,
+        G3FirmwareVersionSensor,
+        WifiStationStatusSensor,
+    ):
+        assert cls not in baseline
+
+    # Empty, whitespace, bool, dict, and list values do not create sensors.
+    gen.apparatusDetail.properties.extend(
+        [
+            ApparatusDetail.Property(
+                name="Fuel Type", value="", type=ApparatusDetailsPropertyType.FUEL_TYPE
+            ),
+            ApparatusDetail.Property(
+                name="Oil Level",
+                value="   ",
+                type=ApparatusDetailsPropertyType.OIL_LEVEL,
+            ),
+            ApparatusDetail.Property(
+                name="WiFi Name",
+                value=True,
+                type=ApparatusDetailsPropertyType.WIFI_NAME,
+            ),
+            ApparatusDetail.Property(
+                name="G3 Firmware",
+                value={"major": 1},
+                type=ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION,
+            ),
+            ApparatusDetail.Property(
+                name="WiFi Status",
+                value=["ok"],
+                type=ApparatusDetailsPropertyType.WIFI_STATION_STATUS,
+            ),
+        ]
+    )
+    with_invalid = sensors(gen)
+    for cls in (
+        FuelTypeSensor,
+        OilLevelSensor,
+        WifiNameSensor,
+        G3FirmwareVersionSensor,
+        WifiStationStatusSensor,
+    ):
+        assert cls not in with_invalid
+
+    # Non-empty values create all five sensors.
+    gen.apparatusDetail.properties = [
+        ApparatusDetail.Property(
+            name="Fuel Type", value="1", type=ApparatusDetailsPropertyType.FUEL_TYPE
+        ),
+        ApparatusDetail.Property(
+            name="Oil Level", value="OK", type=ApparatusDetailsPropertyType.OIL_LEVEL
+        ),
+        ApparatusDetail.Property(
+            name="WIFI STATION SSID/Name",
+            value="HomeNet",
+            type=ApparatusDetailsPropertyType.WIFI_NAME,
+        ),
+        ApparatusDetail.Property(
+            name="G3 Firmware Version",
+            value="1.4.2",
+            type=ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION,
+        ),
+        ApparatusDetail.Property(
+            name="Wifi Station Status",
+            value="Connected",
+            type=ApparatusDetailsPropertyType.WIFI_STATION_STATUS,
+        ),
+    ]
+    with_valid = sensors(gen)
+    for cls in (
+        FuelTypeSensor,
+        OilLevelSensor,
+        WifiNameSensor,
+        G3FirmwareVersionSensor,
+        WifiStationStatusSensor,
+    ):
+        assert cls in with_valid
+
+
+def test_additional_generator_detail_property_sensor_values_and_metadata():
+    """Verify values, trimming, length clamping, categories, and icons."""
+    coordinator = MagicMock()
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    gen.apparatusDetail.properties = [
+        ApparatusDetail.Property(
+            name="Fuel Type", value=1, type=ApparatusDetailsPropertyType.FUEL_TYPE
+        ),
+        ApparatusDetail.Property(
+            name="Oil Level",
+            value="  Normal  ",
+            type=ApparatusDetailsPropertyType.OIL_LEVEL,
+        ),
+        ApparatusDetail.Property(
+            name="WIFI STATION SSID/Name",
+            value="  MyHomeWiFi  ",
+            type=ApparatusDetailsPropertyType.WIFI_NAME,
+        ),
+        ApparatusDetail.Property(
+            name="G3 Firmware Version",
+            value="2.1.0",
+            type=ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION,
+        ),
+        ApparatusDetail.Property(
+            name="Wifi Station Status",
+            value="x" * 300,
+            type=ApparatusDetailsPropertyType.WIFI_STATION_STATUS,
+        ),
+    ]
+
+    fuel_type = FuelTypeSensor(coordinator, entry, "12345", gen)
+    assert fuel_type.native_value == "natural_gas"
+    assert fuel_type.translation_key == "fuel_type"
+    assert fuel_type.entity_category == EntityCategory.DIAGNOSTIC
+
+    oil_level = OilLevelSensor(coordinator, entry, "12345", gen)
+    assert oil_level.native_value == "Normal"
+    assert oil_level.translation_key == "oil_level"
+    assert oil_level.entity_category is None
+    assert oil_level.icon == "mdi:oil-level"
+
+    wifi_name = WifiNameSensor(coordinator, entry, "12345", gen)
+    assert wifi_name.native_value == "MyHomeWiFi"
+    assert wifi_name.translation_key == "wifi_name"
+    assert wifi_name.entity_category == EntityCategory.DIAGNOSTIC
+    assert wifi_name.icon == "mdi:wifi"
+
+    firmware = G3FirmwareVersionSensor(coordinator, entry, "12345", gen)
+    assert firmware.native_value == "2.1.0"
+    assert firmware.translation_key == "g3_firmware_version"
+    assert firmware.entity_category == EntityCategory.DIAGNOSTIC
+    assert firmware.icon == "mdi:chip"
+
+    wifi_status = WifiStationStatusSensor(coordinator, entry, "12345", gen)
+    assert wifi_status.native_value == "x" * 255
+    assert wifi_status.translation_key == "wifi_station_status"
+    assert wifi_status.entity_category == EntityCategory.DIAGNOSTIC
+    assert wifi_status.icon == "mdi:wifi-check"
+
+    # When coordinator updates with an empty item, generator FuelTypeSensor does
+    # not fall back to the propane default ("Propane").
+    fuel_type.item = Item(apparatus=Apparatus(), apparatusDetail=ApparatusDetail())
+    assert fuel_type.native_value is None
+    oil_level.item = Item(apparatus=Apparatus(), apparatusDetail=ApparatusDetail())
+    assert oil_level.native_value is None
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("0", "liquid_propane"),
+        (0, "liquid_propane"),
+        ("1", "natural_gas"),
+        ("2", "diesel"),
+        ("9", "9"),
+        ("Bi-Fuel", "Bi-Fuel"),
+    ],
+)
+def test_generator_fuel_type_mapping(raw_value, expected):
+    """Generator FuelType maps Mobile Link codes to translation keys and passes unknown values through."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    gen.apparatusDetail.properties = [
+        ApparatusDetail.Property(
+            name="Fuel Type",
+            value=raw_value,
+            type=ApparatusDetailsPropertyType.FUEL_TYPE,
+        )
+    ]
+    sensor = FuelTypeSensor(MagicMock(), MagicMock(), "12345", gen)
+    assert sensor.native_value == expected
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        ("0", "fault"),
+        ("1", "low"),
+        ("2", "good"),
+        ("3", "good"),
+        ("4", "fault"),
+        ("Normal", "Normal"),
+    ],
+)
+def test_generator_oil_level_mapping(raw_value, expected):
+    """OilLevel maps Yellowstone codes to translation keys and passes unknown values through."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    gen.apparatusDetail.properties = [
+        ApparatusDetail.Property(
+            name="Oil Level",
+            value=raw_value,
+            type=ApparatusDetailsPropertyType.OIL_LEVEL,
+        )
+    ]
+    sensor = OilLevelSensor(MagicMock(), MagicMock(), "12345", gen)
+    assert sensor.native_value == expected

@@ -568,14 +568,95 @@ async def test_diesel_generator_fuel_level_coexists_with_propane_monitor(
     assert propane_fuel_state.attributes["unit_of_measurement"] == "%"
     assert propane_fuel_state.attributes["icon"] == "mdi:propane-tank"
 
+    gen_fuel_type = by_unique_id[_unique_id(GENERATOR_ID, "fuel_type")]
+    propane_fuel_type = by_unique_id[_unique_id(PROPANE_ID, "fuel_type")]
+    assert gen_fuel_type.entity_id == "sensor.generator_fuel_type"
+    assert propane_fuel_type.entity_id == "sensor.propane_tank_fuel_type"
+    assert hass.states.get(gen_fuel_type.entity_id).state == "diesel"
+    assert hass.states.get(propane_fuel_type.entity_id).state == "Propane"
+
     for propane_only in (
         "capacity",
         "remaining_fuel",
         "estimated_runtime",
-        "fuel_type",
         "orientation",
     ):
         assert _unique_id(GENERATOR_ID, propane_only) not in by_unique_id
+
+
+async def test_additional_generator_detail_sensors_register(hass: HomeAssistant):
+    """Conditional detail property sensors register on the generator device."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    gen = _generator()
+    gen.apparatusDetail.properties.extend(
+        [
+            ApparatusDetail.Property(name="Fuel Type", value="1", type=88),
+            ApparatusDetail.Property(name="Oil Level", value="2", type=130),
+            ApparatusDetail.Property(
+                name="WIFI STATION SSID/Name", value="HomeNet", type=136
+            ),
+            ApparatusDetail.Property(
+                name="G3 Firmware Version", value="1.4.2", type=137
+            ),
+            ApparatusDetail.Property(
+                name="Wifi Station Status", value="Connected", type=138
+            ),
+        ]
+    )
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        return_value={GENERATOR_ID: gen},
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    by_unique_id = {
+        e.unique_id: e for e in er.async_entries_for_config_entry(registry, ENTRY_ID)
+    }
+    gen_device_id = by_unique_id[_unique_id(GENERATOR_ID, "status")].device_id
+    expected = {
+        "fuel_type": (
+            "sensor.generator_fuel_type",
+            "natural_gas",
+            "Generator Fuel Type",
+        ),
+        "oil_level": ("sensor.generator_oil_level", "good", "Generator Oil Level"),
+        "wifi_name": (
+            "sensor.generator_wi_fi_name",
+            "HomeNet",
+            "Generator Wi-Fi Name",
+        ),
+        "g3_firmware_version": (
+            "sensor.generator_g3_firmware_version",
+            "1.4.2",
+            "Generator G3 Firmware Version",
+        ),
+        "wifi_station_status": (
+            "sensor.generator_wi_fi_station_status",
+            "Connected",
+            "Generator Wi-Fi Station Status",
+        ),
+    }
+    for key, (entity_id, state_val, friendly_name) in expected.items():
+        reg_entry = by_unique_id[_unique_id(GENERATOR_ID, key)]
+        assert reg_entry.entity_id == entity_id
+        assert reg_entry.device_id == gen_device_id
+        state = hass.states.get(entity_id)
+        assert state.state == state_val
+        assert state.attributes["friendly_name"] == friendly_name
 
 
 def test_every_entity_class_declares_its_own_stable_key():
@@ -595,7 +676,7 @@ def test_every_entity_class_declares_its_own_stable_key():
         and issubclass(obj, GeneracEntity)
         and obj is not GeneracEntity
     ]
-    assert len(classes) == 47
+    assert len(classes) == 51
     keys = {}
     for cls in classes:
         assert "entity_key" in vars(cls), cls.__name__
