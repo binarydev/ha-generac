@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Inicie sessão com a sua conta Mobile Link.",
         "data": {
           "username": "Email",
@@ -14,7 +14,7 @@
         }
       },
       "reconfigure": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Volte a introduzir as suas credenciais do Mobile Link.",
         "data": {
           "username": "Email",
@@ -30,7 +30,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reautenticar Generac MobileLink",
+        "title": "Reautenticar Generac Mobile Link",
         "description": "A sessão de {username} expirou. Introduza a sua palavra-passe para a atualizar.",
         "data": {
           "password": "Palavra-passe",
@@ -51,7 +51,7 @@
     "error": {
       "auth": "Email ou palavra-passe incorretos. Se não redefiniu a sua palavra-passe desde a atualização de segurança da Generac de abril de 2026, inicie sessão primeiro em app.mobilelinkgen.com para redefinir a palavra-passe e aceitar os termos atualizados.",
       "mfa_invalid": "Esse código estava incorreto ou expirou. Introduza o código mais recente ou cancele e comece de novo para obter um novo.",
-      "mfa_unsupported": "A sua conta utiliza um método de dois fatores que esta integração não consegue concluir automaticamente (como uma notificação push ou chave de segurança). Aprove o início de sessão na aplicação MobileLink ou mude a sua conta Generac/ecobee para SMS, email ou códigos de aplicação de autenticação e tente novamente.",
+      "mfa_unsupported": "A sua conta utiliza um método de dois fatores que esta integração não consegue concluir automaticamente (como uma notificação push ou chave de segurança). Aprove o início de sessão na aplicação Mobile Link ou mude a sua conta Generac/ecobee para SMS, email ou códigos de aplicação de autenticação e tente novamente.",
       "auth0_unreachable": "Não foi possível contactar auth.ecobee.com. Verifique a rede de saída/DNS do anfitrião HA.",
       "auth0_step_authorize": "O passo Auth0 /authorize falhou — o ponto de entrada universal-login não aceitou o nosso pedido. Verifique Definições → Sistema → Registos para a linha 'Generac auth: step=authorize', depois reporte em github.com/binarydev/ha-generac.",
       "auth0_step_login_form": "O formulário de início de sessão Auth0 (identificador ou palavra-passe) devolveu uma resposta inesperada. Os campos do formulário ou o fluxo podem ter mudado. Verifique o registo do HA para as linhas 'POST .../login/'.",
@@ -66,7 +66,7 @@
       "reauth_successful": "Reautenticação bem-sucedida.",
       "reconfigure_successful": "Reconfiguração bem-sucedida.",
       "entry_not_found": "A entrada de configuração já não existe.",
-      "mfa_unsupported": "A sua conta utiliza um método de dois fatores que esta integração não consegue concluir automaticamente (como uma notificação push ou chave de segurança). Aprove o início de sessão na aplicação MobileLink ou mude a sua conta Generac/ecobee para SMS, email ou códigos de aplicação de autenticação e tente novamente.",
+      "mfa_unsupported": "A sua conta utiliza um método de dois fatores que esta integração não consegue concluir automaticamente (como uma notificação push ou chave de segurança). Aprove o início de sessão na aplicação Mobile Link ou mude a sua conta Generac/ecobee para SMS, email ou códigos de aplicação de autenticação e tente novamente.",
       "mfa_failed": "A verificação de dois fatores não pôde ser concluída. Inicie a configuração novamente para pedir um novo código."
     }
   },
@@ -112,7 +112,7 @@
   "issues": {
     "refresh_token_expiring": {
       "title": "O início de sessão Generac para {username} expira em breve",
-      "description": "As sessões Generac expiram 90 dias após o início de sessão. A sessão de {username} expira por volta de {expires}, após o que os seus dispositivos Generac deixarão de atualizar.\n\nPara a renovar, vá a Definições → Dispositivos e serviços → Generac MobileLink, abra o menu ⋮, escolha **Reconfigurar** e inicie sessão novamente. Marque **Memorizar palavra-passe** para que a integração renove a sessão automaticamente a partir de agora."
+      "description": "As sessões Generac expiram 90 dias após o início de sessão. A sessão de {username} expira por volta de {expires}, após o que os seus dispositivos Generac deixarão de atualizar.\n\nPara a renovar, vá a Definições → Dispositivos e serviços → Generac Mobile Link, abra o menu ⋮, escolha **Reconfigurar** e inicie sessão novamente. Marque **Memorizar palavra-passe** para que a integração renove a sessão automaticamente a partir de agora."
     },
     "low_battery_voltage": {
       "title": "Tensão baixa da bateria em {device_name}",
@@ -129,6 +129,32 @@
     "subscription_dunning": {
       "title": "Problema de faturação da subscrição Mobile Link para {device_name}",
       "description": "A Generac Mobile Link indica uma subscrição em atraso ou em cobrança para {device_name}. Atualize o seu método de pagamento no portal Mobile Link para evitar a interrupção da monitorização remota."
+    }
+  },
+  "exceptions": {
+    "missing_credentials": {
+      "message": "As credenciais Generac guardadas estão em falta. Reautentique para iniciar sessão novamente."
+    },
+    "unreadable_credentials": {
+      "message": "Não foi possível ler as credenciais Generac guardadas. Reautentique para iniciar sessão novamente."
+    },
+    "auth_failed": {
+      "message": "Falha na autenticação Generac. Reautentique para iniciar sessão novamente."
+    },
+    "setup_failed": {
+      "message": "Não foi possível configurar o Generac Mobile Link. Verifique os registos do Home Assistant para mais detalhes."
+    },
+    "initial_refresh_failed": {
+      "message": "A atualização inicial dos dados Generac falhou."
+    },
+    "api_session_error": {
+      "message": "Erro de sessão da API Generac. Verifique os registos do Home Assistant para mais detalhes."
+    },
+    "communication_error": {
+      "message": "Erro ao comunicar com a cloud Generac."
+    },
+    "update_failed": {
+      "message": "Erro inesperado ao atualizar os dados Generac. Verifique os registos do Home Assistant para mais detalhes."
     }
   }
 }

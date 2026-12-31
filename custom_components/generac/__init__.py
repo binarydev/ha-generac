@@ -116,14 +116,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     if not refresh_token or not pem_str:
         # Either a fresh v1->v2 migration with stripped data, or
         # somehow the credentials were lost. Either way, reauth.
-        raise ConfigEntryAuthFailed("Missing refresh token or DPoP key")
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN,
+            translation_key="missing_credentials",
+        )
 
     session = await async_client_session(hass)
     try:
         auth = GeneracAuth.from_storage(session, refresh_token, pem_str, email=email)
     except Exception as ex:
         _LOGGER.error("Failed to load stored credentials: %s", ex)
-        raise ConfigEntryAuthFailed("Stored credentials are unreadable") from ex
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN,
+            translation_key="unreadable_credentials",
+        ) from ex
 
     client = GeneracApiClient(session, auth)
     coordinator = GeneracDataUpdateCoordinator(hass, client=client, config_entry=entry)
@@ -188,19 +194,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         auth.enable_auto_relogin(password, _persist_relogin)
     try:
         await coordinator.async_config_entry_first_refresh()
-    except InvalidCredentialsException as ex:
-        raise ConfigEntryAuthFailed(str(ex)) from ex
-    except InvalidGrantError as ex:
-        raise ConfigEntryAuthFailed(str(ex)) from ex
+    except (InvalidCredentialsException, InvalidGrantError) as ex:
+        _LOGGER.warning("Generac authentication failed during setup: %s", ex)
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN,
+            translation_key="auth_failed",
+        ) from ex
     except (ConfigEntryAuthFailed, ConfigEntryNotReady):
         # Let HA handle these — the coordinator already raises the right
         # one. Wrapping them in ConfigEntryNotReady would mask reauth.
         raise
     except Exception as ex:
-        raise ConfigEntryNotReady from ex
+        _LOGGER.exception("Unexpected error setting up Generac integration")
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="setup_failed",
+        ) from ex
 
     if not coordinator.last_update_success:
-        raise ConfigEntryNotReady
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN,
+            translation_key="initial_refresh_failed",
+        )
 
     try:
         await hass.async_add_executor_job(

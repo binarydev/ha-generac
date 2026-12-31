@@ -26,6 +26,7 @@ from custom_components.generac.const import SERVICE_BOOST_POLLING
 from custom_components.generac.const import STARTUP_MESSAGE
 from custom_components.generac.const import VERSION
 from custom_components.generac.coordinator import GeneracDataUpdateCoordinator
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -71,8 +72,10 @@ async def test_setup_entry_exception(hass: HomeAssistant, error_on_get_data):
     )
     config_entry.add_to_hass(hass)
 
-    with pytest.raises(ConfigEntryNotReady):
-        await async_setup_entry(hass, config_entry)
+    assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert config_entry.error_reason_translation_key == "update_failed"
+    assert config_entry.error_reason_translation_placeholders is None
 
 
 async def test_setup_entry_missing_refresh_token(hass: HomeAssistant):
@@ -82,8 +85,10 @@ async def test_setup_entry_missing_refresh_token(hass: HomeAssistant):
     config_entry = MockConfigEntry(domain=DOMAIN, data=bad, entry_id="test")
     config_entry.add_to_hass(hass)
 
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "missing_credentials"
 
 
 async def test_setup_entry_missing_pem(hass: HomeAssistant):
@@ -93,8 +98,10 @@ async def test_setup_entry_missing_pem(hass: HomeAssistant):
     config_entry = MockConfigEntry(domain=DOMAIN, data=bad, entry_id="test")
     config_entry.add_to_hass(hass)
 
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "missing_credentials"
 
 
 async def test_setup_entry_corrupt_pem(hass: HomeAssistant):
@@ -104,8 +111,10 @@ async def test_setup_entry_corrupt_pem(hass: HomeAssistant):
     config_entry = MockConfigEntry(domain=DOMAIN, data=bad, entry_id="test")
     config_entry.add_to_hass(hass)
 
-    with pytest.raises(ConfigEntryAuthFailed):
+    with pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "unreadable_credentials"
 
 
 async def test_setup_entry_existing_domain(hass: HomeAssistant, bypass_get_data):
@@ -180,8 +189,12 @@ async def test_setup_entry_invalid_credentials_raises_auth_failed(hass):
     with patch(
         "custom_components.generac.coordinator.GeneracDataUpdateCoordinator.async_config_entry_first_refresh",
         boom,
-    ), pytest.raises(ConfigEntryAuthFailed):
+    ), pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "auth_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, InvalidCredentialsException)
 
 
 async def test_setup_entry_invalid_grant_raises_auth_failed(hass):
@@ -199,8 +212,33 @@ async def test_setup_entry_invalid_grant_raises_auth_failed(hass):
     with patch(
         "custom_components.generac.coordinator.GeneracDataUpdateCoordinator.async_config_entry_first_refresh",
         boom,
-    ), pytest.raises(ConfigEntryAuthFailed):
+    ), pytest.raises(ConfigEntryAuthFailed) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "auth_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, InvalidGrantError)
+
+
+async def test_setup_entry_unexpected_first_refresh_error_raises_not_ready(hass):
+    """Unexpected exception during first refresh raises translated ConfigEntryNotReady."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN, data=_make_mock_config(), entry_id="test"
+    )
+    config_entry.add_to_hass(hass)
+
+    async def boom(self):
+        raise RuntimeError("boom")
+
+    with patch(
+        "custom_components.generac.coordinator.GeneracDataUpdateCoordinator.async_config_entry_first_refresh",
+        boom,
+    ), pytest.raises(ConfigEntryNotReady) as exc_info:
+        await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "setup_failed"
+    assert exc_info.value.translation_placeholders is None
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
 
 
 async def test_token_rotation_persists_without_reloading_entry(
@@ -619,6 +657,16 @@ def test_translations_parity_and_options_coverage():
     en_data = json.loads((translations_dir / "en.json").read_text(encoding="utf-8"))
     en_flat = _flatten(en_data)
     expected_issues = {"refresh_token_expiring", *_DEVICE_ISSUE_KEYS}
+    expected_exceptions = {
+        "missing_credentials",
+        "unreadable_credentials",
+        "auth_failed",
+        "setup_failed",
+        "initial_refresh_failed",
+        "api_session_error",
+        "communication_error",
+        "update_failed",
+    }
 
     for path in sorted(translations_dir.glob("*.json")):
         locale_data = json.loads(path.read_text(encoding="utf-8"))
@@ -628,6 +676,7 @@ def test_translations_parity_and_options_coverage():
             CONF_OPTIONS
         ), path.name
         assert expected_issues.issubset(locale_data["issues"]), path.name
+        assert set(locale_data["exceptions"]) == expected_exceptions, path.name
         for key, en_text in en_flat.items():
             assert _placeholders(locale_flat[key]) == _placeholders(
                 en_text
@@ -1012,5 +1061,8 @@ async def test_setup_entry_first_refresh_last_update_success_false(
         GeneracDataUpdateCoordinator,
         "async_config_entry_first_refresh",
         _fail_silently,
-    ), pytest.raises(ConfigEntryNotReady):
+    ), pytest.raises(ConfigEntryNotReady) as exc_info:
         await async_setup_entry(hass, config_entry)
+    assert exc_info.value.translation_domain == DOMAIN
+    assert exc_info.value.translation_key == "initial_refresh_failed"
+    assert exc_info.value.translation_placeholders is None

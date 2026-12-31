@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Logg på med din Mobile Link-konto.",
         "data": {
           "username": "E-post",
@@ -14,7 +14,7 @@
         }
       },
       "reconfigure": {
-        "title": "Generac MobileLink",
+        "title": "Generac Mobile Link",
         "description": "Skriv inn Mobile Link-legitimasjonen din på nytt.",
         "data": {
           "username": "E-post",
@@ -30,7 +30,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Reautentiser Generac MobileLink",
+        "title": "Reautentiser Generac Mobile Link",
         "description": "Økten for {username} har utløpt. Skriv inn passordet ditt for å oppdatere den.",
         "data": {
           "password": "Passord",
@@ -51,7 +51,7 @@
     "error": {
       "auth": "Ugyldig e-post eller passord. Hvis du ikke har tilbakestilt passordet ditt siden Generacs sikkerhetsoppdatering i april 2026, logg på app.mobilelinkgen.com først for å tilbakestille passordet og godta eventuelle oppdaterte vilkår.",
       "mfa_invalid": "Koden var feil eller har utløpt. Skriv inn den nyeste koden, eller avbryt og start på nytt for å få en ny.",
-      "mfa_unsupported": "Kontoen din bruker en tofaktor-metode som denne integrasjonen ikke kan fullføre automatisk (for eksempel et push-varsel eller en sikkerhetsnøkkel). Godkjenn påloggingen i MobileLink-appen, eller bytt Generac/ecobee-kontoen din til SMS, e-post eller koder fra autentiseringsapp, og prøv igjen.",
+      "mfa_unsupported": "Kontoen din bruker en tofaktor-metode som denne integrasjonen ikke kan fullføre automatisk (for eksempel et push-varsel eller en sikkerhetsnøkkel). Godkjenn påloggingen i Mobile Link-appen, eller bytt Generac/ecobee-kontoen din til SMS, e-post eller koder fra autentiseringsapp, og prøv igjen.",
       "auth0_unreachable": "Kunne ikke nå auth.ecobee.com. Sjekk HA-vertens utgående nettverk/DNS.",
       "auth0_step_authorize": "Auth0 /authorize-trinn mislyktes — universal-login-inngangspunktet godtok ikke forespørselen vår. Sjekk Innstillinger → System → Logger for 'Generac auth: step=authorize'-linjen, og rapporter deretter på github.com/binarydev/ha-generac.",
       "auth0_step_login_form": "Auth0 innloggingsskjema (identifikator eller passord) returnerte et uventet svar. Skjemafeltene eller flyten kan ha endret seg. Sjekk HA-loggen for 'POST .../login/'-linjer.",
@@ -66,7 +66,7 @@
       "reauth_successful": "Reautentisering vellykket.",
       "reconfigure_successful": "Rekonfigurasjon vellykket.",
       "entry_not_found": "Konfigurasjonsoppføringen eksisterer ikke lenger.",
-      "mfa_unsupported": "Kontoen din bruker en tofaktor-metode som denne integrasjonen ikke kan fullføre automatisk (for eksempel et push-varsel eller en sikkerhetsnøkkel). Godkjenn påloggingen i MobileLink-appen, eller bytt Generac/ecobee-kontoen din til SMS, e-post eller koder fra autentiseringsapp, og prøv igjen.",
+      "mfa_unsupported": "Kontoen din bruker en tofaktor-metode som denne integrasjonen ikke kan fullføre automatisk (for eksempel et push-varsel eller en sikkerhetsnøkkel). Godkjenn påloggingen i Mobile Link-appen, eller bytt Generac/ecobee-kontoen din til SMS, e-post eller koder fra autentiseringsapp, og prøv igjen.",
       "mfa_failed": "Tofaktor-bekreftelse kunne ikke fullføres. Start oppsettet på nytt for å be om en ny kode."
     }
   },
@@ -112,7 +112,7 @@
   "issues": {
     "refresh_token_expiring": {
       "title": "Generac-påloggingen for {username} utløper snart",
-      "description": "Generac-økter utløper 90 dager etter pålogging. Økten for {username} utløper rundt {expires}, og deretter slutter Generac-enhetene dine å oppdatere.\n\nFor å fornye den, gå til Innstillinger → Enheter og tjenester → Generac MobileLink, åpne ⋮-menyen, velg **Rekonfigurer** og logg på igjen. Kryss av for **Husk passord** for at integrasjonen skal fornye økten automatisk fremover."
+      "description": "Generac-økter utløper 90 dager etter pålogging. Økten for {username} utløper rundt {expires}, og deretter slutter Generac-enhetene dine å oppdatere.\n\nFor å fornye den, gå til Innstillinger → Enheter og tjenester → Generac Mobile Link, åpne ⋮-menyen, velg **Rekonfigurer** og logg på igjen. Kryss av for **Husk passord** for at integrasjonen skal fornye økten automatisk fremover."
     },
     "low_battery_voltage": {
       "title": "Lav batterispenning på {device_name}",
@@ -129,6 +129,32 @@
     "subscription_dunning": {
       "title": "Faktureringsproblem for Mobile Link-abonnementet til {device_name}",
       "description": "Generac Mobile Link rapporterer et forfalt abonnement eller purrestatus for {device_name}. Oppdater betalingsmåten din i Mobile Link-portalen for å unngå avbrudd i fjernovervåkingen."
+    }
+  },
+  "exceptions": {
+    "missing_credentials": {
+      "message": "Lagret Generac-legitimasjon mangler. Reautentiser for å logge på igjen."
+    },
+    "unreadable_credentials": {
+      "message": "Kunne ikke lese lagret Generac-legitimasjon. Reautentiser for å logge på igjen."
+    },
+    "auth_failed": {
+      "message": "Generac-autentisering mislyktes. Reautentiser for å logge på igjen."
+    },
+    "setup_failed": {
+      "message": "Kunne ikke sette opp Generac Mobile Link. Sjekk Home Assistant-loggene for detaljer."
+    },
+    "initial_refresh_failed": {
+      "message": "Første oppdatering av Generac-data mislyktes."
+    },
+    "api_session_error": {
+      "message": "Generac API-øktfeil. Sjekk Home Assistant-loggene for detaljer."
+    },
+    "communication_error": {
+      "message": "Feil ved kommunikasjon med Generac-skyen."
+    },
+    "update_failed": {
+      "message": "Uventet feil ved oppdatering av Generac-data. Sjekk Home Assistant-loggene for detaljer."
     }
   }
 }
