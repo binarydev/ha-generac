@@ -155,6 +155,18 @@
     },
     "update_failed": {
       "message": "Unexpected error updating Generac data. Check the Home Assistant logs for details."
+    },
+    "clear_maintenance_alert_shutting_down": {
+      "message": "Cannot clear the maintenance alert while the integration is shutting down."
+    },
+    "clear_maintenance_alert_unavailable": {
+      "message": "Cannot clear the maintenance alert because generator {device_id} is unavailable."
+    },
+    "clear_maintenance_alert_auth_failed": {
+      "message": "Authentication expired while clearing the maintenance alert. Reauthenticate the integration to continue."
+    },
+    "clear_maintenance_alert_failed": {
+      "message": "Failed to clear the maintenance alert. Check the Home Assistant logs for details."
     }
   }
 }

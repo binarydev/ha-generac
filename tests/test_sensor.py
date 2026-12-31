@@ -1,4 +1,5 @@
 """Test the Generac sensor platform."""
+from datetime import date
 from types import MappingProxyType
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import ApparatusStatus
 from custom_components.generac.models import Item
+from custom_components.generac.models import MaintenanceScheduleItem
 from custom_components.generac.models import StatusHistoryEvent
 from custom_components.generac.models import Weather
 from custom_components.generac.sensor import ActivationDateSensor
@@ -37,6 +39,7 @@ from custom_components.generac.sensor import LastEventSensor
 from custom_components.generac.sensor import LastReadingDateSensor
 from custom_components.generac.sensor import LastSeenSensor
 from custom_components.generac.sensor import ModelNumberSensor
+from custom_components.generac.sensor import NextMaintenanceDateSensor
 from custom_components.generac.sensor import OrientationSensor
 from custom_components.generac.sensor import OutdoorTemperatureSensor
 from custom_components.generac.sensor import PanelIDSensor
@@ -1219,3 +1222,209 @@ def test_last_event_sensor_missing_empty_unknown_and_long_message():
     assert attrs["event_type"] is None
     assert len(attrs["recent_events"]) == 5
     assert all(e["message"] == "x" * 255 for e in attrs["recent_events"])
+
+
+def test_next_maintenance_date_sensor_schedule_and_attributes():
+    """NextMaintenanceDateSensor selects soonest date and exposes normalized schedule attributes."""
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    gen.maintenanceSchedule = [
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2028-11-03T00:00:00Z",
+            hours="199",
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule B items.",
+            date="2030-11-03T00:00:00Z",
+            hours="399.5",
+        ),
+        MaintenanceScheduleItem(
+            type="Inspect battery",
+            date="2027-11-04T00:00:00Z",
+            hours=None,
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule C items.",
+            date=None,
+            hours=None,
+        ),
+    ]
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
+
+    assert NextMaintenanceDateSensor in sensors(gen)
+    assert NextMaintenanceDateSensor not in sensors(propane)
+
+    sensor = NextMaintenanceDateSensor(MagicMock(), entry, "12345", gen)
+    assert sensor.entity_key == "next_maintenance_date"
+    assert sensor.name == "Next Scheduled Maintenance"
+    assert sensor.device_class == SensorDeviceClass.DATE
+    assert sensor.icon == "mdi:calendar-clock"
+    assert sensor.entity_category is None
+    assert sensor.unique_id == "entry1_12345_generac_12345_next_maintenance_date"
+    assert sensor.native_value == date(2027, 11, 4)
+
+    attrs = sensor.extra_state_attributes
+    assert attrs["next_maintenance_type"] == "Battery Inspection"
+    assert attrs["next_maintenance_description"] == "Inspect battery"
+    assert attrs["next_maintenance_hours"] is None
+    assert attrs["schedule_a_date"] == "2028-11-03"
+    assert attrs["schedule_a_hours"] == 199
+    assert attrs["schedule_b_date"] == "2030-11-03"
+    assert attrs["schedule_b_hours"] == 399.5
+    assert attrs["schedule_c_date"] is None
+    assert attrs["schedule_c_hours"] is None
+    assert attrs["battery_inspection_date"] == "2027-11-04"
+    assert attrs["battery_inspection_hours"] is None
+    assert len(attrs["schedule"]) == 4
+    assert attrs["schedule"][0] == {
+        "key": "schedule_a",
+        "label": "Schedule A",
+        "type": "Perform Schedule A items.",
+        "date": "2028-11-03",
+        "hours": 199,
+    }
+
+
+def test_next_maintenance_date_sensor_edge_cases():
+    """NextMaintenanceDateSensor handles missing, empty, malformed, and custom entries."""
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    sensor = NextMaintenanceDateSensor(MagicMock(), entry, "12345", gen)
+
+    # None / empty schedule
+    assert sensor.native_value is None
+    assert "schedule" not in sensor.extra_state_attributes
+
+    gen.maintenanceSchedule = []
+    assert sensor.native_value is None
+    assert "schedule" not in sensor.extra_state_attributes
+
+    # All-null / malformed dates, negative hours, blank/non-string type
+    gen.maintenanceSchedule = [
+        MaintenanceScheduleItem(type=None, date="not-a-date", hours="-5"),
+        MaintenanceScheduleItem(type="   ", date="   ", hours="N/A"),
+    ]
+    assert sensor.native_value is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["next_maintenance_type"] is None
+    assert attrs["next_maintenance_description"] is None
+    assert attrs["next_maintenance_hours"] is None
+    assert attrs["schedule"] == [
+        {"key": None, "label": None, "type": None, "date": None, "hours": None},
+        {"key": None, "label": None, "type": None, "date": None, "hours": None},
+    ]
+
+    # Custom/unrecognized schedule type with valid date still works as fallback
+    gen.maintenanceSchedule = [
+        MaintenanceScheduleItem(
+            type="Check coolant hoses",
+            date="2027-06-15",
+            hours=50,
+        )
+    ]
+    assert sensor.native_value == date(2027, 6, 15)
+    attrs = sensor.extra_state_attributes
+    assert attrs["next_maintenance_type"] == "Check coolant hoses"
+    assert attrs["next_maintenance_description"] == "Check coolant hoses"
+    assert attrs["next_maintenance_hours"] == 50
+    assert attrs["schedule"] == [
+        {
+            "key": None,
+            "label": "Check coolant hoses",
+            "type": "Check coolant hoses",
+            "date": "2027-06-15",
+            "hours": 50,
+        }
+    ]
+
+
+def test_next_maintenance_date_sensor_dedup_tiebreak_and_formats():
+    """Deduplicates repeated keys without clobbering, breaks ties deterministically, and parses date/hour variants."""
+    entry = MagicMock()
+    entry.entry_id = "entry1"
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    sensor = NextMaintenanceDateSensor(MagicMock(), entry, "12345", gen)
+
+    # "Inspect battery" vs "Replace battery" do not collide; duplicate Schedule A keeps soonest dated entry.
+    gen.maintenanceSchedule = [
+        MaintenanceScheduleItem(
+            type="Inspect battery",
+            date="2027-11-04T00:00:00z",  # lowercase z
+            hours=True,  # bool rejected -> None
+        ),
+        MaintenanceScheduleItem(
+            type="Replace battery",
+            date="2030-11-04T12:30:00.500-05:00",  # fractional + offset
+            hours=float("nan"),
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date=None,
+            hours=None,
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date=None,
+            hours="200.0",  # fills missing hours when both dates are None
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2028-11-03T00:00:00Z",
+            hours=None,
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2028-11-03T00:00:00Z",
+            hours="199",  # same date, fills missing hours
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2029-11-03T00:00:00Z",
+            hours="250",  # later date must NOT overwrite earlier
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date=None,
+            hours="300",  # null date must NOT overwrite dated entry
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule B items.",
+            date="2030-01-01",
+            hours=0,  # explicit zero preserved
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule C items.",
+            date="2031-01-01",
+            hours=float("inf"),
+        ),
+    ]
+    assert sensor.native_value == date(2027, 11, 4)
+    attrs = sensor.extra_state_attributes
+    assert attrs["next_maintenance_type"] == "Battery Inspection"
+    assert attrs["battery_inspection_date"] == "2027-11-04"
+    assert attrs["battery_inspection_hours"] is None
+    assert attrs["schedule_a_date"] == "2028-11-03"
+    assert attrs["schedule_a_hours"] == 199
+    assert attrs["schedule_b_date"] == "2030-01-01"
+    assert attrs["schedule_b_hours"] == 0
+    assert attrs["schedule_c_date"] == "2031-01-01"
+    assert attrs["schedule_c_hours"] is None
+    # "Replace battery" falls back to key=None instead of clobbering battery_inspection
+    assert attrs["schedule"][1]["key"] is None
+    assert attrs["schedule"][1]["label"] == "Replace battery"
+    assert attrs["schedule"][1]["date"] == "2030-11-04"
+
+    # Equal dates break ties deterministically regardless of API payload order.
+    item_a = MaintenanceScheduleItem(
+        type="Perform Schedule A items.", date="2028-05-01T00:00:00Z", hours="100"
+    )
+    item_b = MaintenanceScheduleItem(
+        type="Perform Schedule B items.", date="2028-05-01T00:00:00Z", hours="200"
+    )
+    gen.maintenanceSchedule = [item_b, item_a]
+    assert sensor.extra_state_attributes["next_maintenance_type"] == "Schedule A"
+    gen.maintenanceSchedule = [item_a, item_b]
+    assert sensor.extra_state_attributes["next_maintenance_type"] == "Schedule A"

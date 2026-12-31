@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 
 import aiohttp
 from dacite import from_dict
@@ -23,15 +24,119 @@ from .auth import USER_AGENT_API
 from .const import ALLOWED_DEVICES
 from .const import API_BASE
 from .const import DEVICE_TYPE_GENERATOR
+from .const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
 from .const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
 from .models import Apparatus
 from .models import ApparatusDetail
 from .models import Item
+from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
 
 REQUEST_RETRY_DELAY = 1
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
+
+
+def _is_http_success(status_code: int) -> bool:
+    """Return True for any HTTP 2xx success status (200 OK, 202 Accepted, 204 No Content)."""
+    return 200 <= status_code < 300
+
+
+def _should_throttle_http_status(status_code: int | None) -> bool:
+    """Return True for non-timeout HTTP 4xx errors that should be throttled immediately.
+
+    Unsupported controllers, free-tier accounts, and rate limits return 4xx
+    codes (such as 401, 403, 404, 429) and should not be polled on every cycle.
+    HTTP 408 Request Timeout and 5xx server errors are treated as transient so
+    the next poll can retry once.
+    """
+    return status_code is not None and 400 <= status_code < 500 and status_code != 408
+
+
+@dataclass
+class _MaintenanceCacheEntry:
+    """Per-generator throttle and cache state for maintenance schedules."""
+
+    schedule: list[MaintenanceScheduleItem] | None = None
+    last_fetch: float | None = None
+    has_last_alert: bool = False
+    last_alert: bool | None = None
+    transient_retried: bool = False
+    generation: int = 0
+
+
+class _MaintenanceScheduleCache:
+    """Throttled per-generator cache for Mobile Link maintenance schedules."""
+
+    def __init__(self, min_interval_seconds: float) -> None:
+        self._min_interval_seconds = min_interval_seconds
+        self._entries: dict[str, _MaintenanceCacheEntry] = {}
+
+    def prune(self, active_ids: set[str]) -> None:
+        """Drop cache state for devices no longer present in the account."""
+        for stale_id in [key for key in self._entries if key not in active_ids]:
+            del self._entries[stale_id]
+
+    def invalidate(self, device_id: str) -> None:
+        """Clear throttling for a generator so the next poll refreshes it."""
+        entry = self._entries.setdefault(device_id, _MaintenanceCacheEntry())
+        entry.generation += 1
+        entry.last_fetch = None
+        entry.transient_retried = False
+
+    def should_fetch(
+        self, device_id: str, current_alert: bool | None, now: float
+    ) -> bool:
+        """Return True when the generator's schedule should be fetched now."""
+        entry = self._entries.get(device_id)
+        if entry is None:
+            return True
+        alert_changed = entry.has_last_alert and entry.last_alert != current_alert
+        interval_elapsed = (
+            entry.last_fetch is None
+            or (now - entry.last_fetch) >= self._min_interval_seconds
+        )
+        return alert_changed or interval_elapsed
+
+    def generation(self, device_id: str) -> int:
+        """Return the current invalidation generation for a generator."""
+        entry = self._entries.get(device_id)
+        return entry.generation if entry is not None else 0
+
+    def record_result(
+        self,
+        device_id: str,
+        generation: int,
+        current_alert: bool | None,
+        now: float,
+        schedule: list[MaintenanceScheduleItem] | None,
+        *,
+        should_throttle: bool,
+    ) -> None:
+        """Record a fetch result unless invalidated while the request was in flight."""
+        entry = self._entries.setdefault(device_id, _MaintenanceCacheEntry())
+        if entry.generation != generation:
+            return
+        if should_throttle or entry.transient_retried:
+            entry.transient_retried = False
+            entry.last_fetch = now
+            entry.has_last_alert = True
+            entry.last_alert = current_alert
+        else:
+            entry.transient_retried = True
+        if schedule is not None:
+            entry.schedule = schedule
+
+    def get(self, device_id: str) -> list[MaintenanceScheduleItem] | None:
+        """Return a shallow copy of the cached schedule for a generator, if any."""
+        entry = self._entries.get(device_id)
+        if entry is None or entry.schedule is None:
+            return None
+        return list(entry.schedule)
+
+
+class GeneracApiError(Exception):
+    """Raised when a Generac Mobile Link API request fails."""
 
 
 class InvalidCredentialsException(Exception):
@@ -65,12 +170,20 @@ class GeneracApiClient:
         self._status_history_last_fetch: dict[str, float] = {}
         self._status_history_last_state: dict[str, tuple[int | None, str | None]] = {}
         self._status_history_transient_retried: set[str] = set()
+        self._maintenance_cache = _MaintenanceScheduleCache(
+            MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+        )
+
+    def invalidate_maintenance_details(self, device_id: str) -> None:
+        """Clear the maintenance details throttle for a generator so the next poll refreshes it."""
+        self._maintenance_cache.invalidate(device_id)
 
     async def async_get_data(self) -> dict[str, Item] | None:
         """Top-level entry point used by the coordinator."""
         data = await self.get_device_data()
         if isinstance(data, dict):
             await self._async_attach_status_history(data)
+            await self._async_attach_maintenance_details(data)
         return data
 
     async def _async_attach_status_history(self, data: dict[str, Item]) -> None:
@@ -134,6 +247,42 @@ class GeneracApiClient:
 
             if device_id in self._status_history_cache:
                 item.statusHistory = list(self._status_history_cache[device_id])
+
+    async def _async_attach_maintenance_details(self, data: dict[str, Item]) -> None:
+        """Fetch and attach throttled maintenance schedules for generators.
+
+        Fetches on the first poll, whenever `hasMaintenanceAlert` changes, after
+        explicit invalidation (alert clear or service reset), and otherwise at
+        most once per `MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS`.
+        """
+        self._maintenance_cache.prune(set(data))
+
+        now = time.monotonic()
+        for device_id, item in data.items():
+            if item.apparatus.type != DEVICE_TYPE_GENERATOR:
+                continue
+            if item.apparatus.apparatusId is None:
+                continue
+
+            current_alert = item.apparatusDetail.hasMaintenanceAlert
+            if self._maintenance_cache.should_fetch(device_id, current_alert, now):
+                gen = self._maintenance_cache.generation(device_id)
+                schedule, should_throttle = await self._get_maintenance_details_result(
+                    item.apparatus.apparatusId,
+                    allow_refresh=False,
+                )
+                self._maintenance_cache.record_result(
+                    device_id,
+                    gen,
+                    current_alert,
+                    now,
+                    schedule,
+                    should_throttle=should_throttle,
+                )
+
+            cached = self._maintenance_cache.get(device_id)
+            if cached is not None:
+                item.maintenanceSchedule = cached
 
     async def get_device_data(self) -> dict[str, Item] | None:
         apparatuses = await self.get_endpoint("/Apparatus/list")
@@ -236,8 +385,7 @@ class GeneracApiClient:
                 apparatus_id,
                 ex,
             )
-            is_client_error = ex.status_code is not None and 400 <= ex.status_code < 500
-            return None, is_client_error
+            return None, _should_throttle_http_status(ex.status_code)
         except (OSError, RuntimeError) as ex:
             _LOGGER.warning(
                 "Status history unavailable for apparatus %s: %s",
@@ -280,6 +428,142 @@ class GeneracApiClient:
                     ex,
                 )
         return events, True
+
+    async def get_maintenance_details(
+        self,
+        apparatus_id: int,
+        *,
+        page_number: int = 1,
+        page_size: int = 3,
+        accept_language: str = "en",
+    ) -> list[MaintenanceScheduleItem] | None:
+        """Fetch the official maintenance schedule for a generator.
+
+        Returns `None` when the endpoint returns HTTP 204, an unsupported/non-200
+        status, a transient error, or a malformed payload so unsupported or
+        free-tier accounts do not break normal device polling.
+        """
+        schedule, _ = await self._get_maintenance_details_result(
+            apparatus_id,
+            page_number=page_number,
+            page_size=page_size,
+            accept_language=accept_language,
+        )
+        return schedule
+
+    async def _get_maintenance_details_result(
+        self,
+        apparatus_id: int,
+        *,
+        page_number: int = 1,
+        page_size: int = 3,
+        accept_language: str = "en",
+        allow_refresh: bool = True,
+    ) -> tuple[list[MaintenanceScheduleItem] | None, bool]:
+        """Fetch maintenance schedule and return `(schedule, should_throttle)`."""
+        endpoint = (
+            f"/Apparatus/maintenanceDetails/{apparatus_id}"
+            f"?pageNumber={page_number}&pageSize={page_size}"
+            f"&acceptLanguage={accept_language}"
+        )
+        try:
+            payload = await self.get_endpoint(endpoint, allow_refresh=allow_refresh)
+        except SessionExpiredException as ex:
+            _LOGGER.warning(
+                "Maintenance details unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, _should_throttle_http_status(ex.status_code)
+        except (OSError, RuntimeError) as ex:
+            _LOGGER.warning(
+                "Maintenance details unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, False
+
+        if payload is None:
+            return None, True
+        if not isinstance(payload, dict):
+            _LOGGER.warning(
+                "Unexpected maintenanceDetails payload for generator %s: %s",
+                apparatus_id,
+                type(payload).__name__,
+            )
+            return None, True
+
+        raw_schedule = payload.get("maintenanceSchedule")
+        if not isinstance(raw_schedule, list):
+            _LOGGER.warning(
+                "Missing or invalid maintenanceSchedule list for generator %s",
+                apparatus_id,
+            )
+            return None, True
+
+        schedule: list[MaintenanceScheduleItem] = []
+        for raw_entry in raw_schedule:
+            if not isinstance(raw_entry, dict):
+                continue
+            try:
+                schedule.append(from_dict(MaintenanceScheduleItem, raw_entry))
+            except Exception as ex:
+                _LOGGER.warning(
+                    "Skipping malformed maintenanceSchedule entry for generator %s: %s",
+                    apparatus_id,
+                    ex,
+                )
+        return schedule, True
+
+    async def clear_maintenance_alert(self, apparatus_id: int) -> None:
+        """Clear the active cloud maintenance alert for a generator."""
+        await self.delete_endpoint(f"/Apparatus/{apparatus_id}/clearMaintenanceAlert")
+
+    async def delete_endpoint(
+        self, endpoint: str, *, allow_refresh: bool = True
+    ) -> None:
+        try:
+            access_token = await self._auth.ensure_access_token()
+        except InvalidGrantError as ex:
+            raise InvalidCredentialsException(str(ex)) from ex
+
+        url = API_BASE + endpoint
+        refreshed = False
+        while True:
+            try:
+                status, data = await self._delete(url, access_token)
+            except Exception as ex:
+                raise GeneracApiError(
+                    f"DELETE {url} failed: {type(ex).__name__}: {ex}"
+                ) from ex
+
+            # Accept any 2xx status (e.g. 200 OK, 202 Accepted, 204 No Content).
+            if _is_http_success(status):
+                return
+
+            if status == 401:
+                if refreshed or not allow_refresh:
+                    suffix = " after token refresh" if refreshed else ""
+                    raise SessionExpiredException(
+                        f"API returned 401 for {endpoint}{suffix}",
+                        status_code=401,
+                    )
+                refreshed = True
+                _LOGGER.warning(
+                    "Mobile Link rejected the access token for %s; "
+                    "forcing one token refresh",
+                    endpoint,
+                )
+                try:
+                    access_token = await self._auth.force_refresh(access_token)
+                except InvalidGrantError as ex:
+                    raise InvalidCredentialsException(str(ex)) from ex
+                continue
+
+            raise SessionExpiredException(
+                f"API returned status code {status} for {endpoint}: {data}",
+                status_code=status,
+            )
 
     async def get_endpoint(self, endpoint: str, *, allow_refresh: bool = True):
         try:
@@ -369,6 +653,25 @@ class GeneracApiClient:
             if response.status == 200:
                 return response.status, await response.json()
             if response.status in (204, 401):
+                return response.status, None
+            body = ""
+            try:
+                body = (await response.text())[:200]
+            except Exception:
+                pass
+            return response.status, body
+
+    async def _delete(self, url: str, access_token: str) -> tuple[int, object]:
+        """DELETE `url`; return (status, text excerpt on non-2xx/401)."""
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT_API,
+        }
+        async with self._session.delete(
+            url, headers=headers, timeout=REQUEST_TIMEOUT
+        ) as response:
+            if _is_http_success(response.status) or response.status == 401:
                 return response.status, None
             body = ""
             try:

@@ -33,7 +33,11 @@ async def async_setup_entry(
 def buttons(item: Item) -> list[Type[GeneracEntity]]:
     """Return button entity classes applicable to an item."""
     if item.apparatus.type == DEVICE_TYPE_GENERATOR:
-        return [ResetServiceTimerButton, OutageBoostButton]
+        return [
+            ResetServiceTimerButton,
+            ClearMaintenanceAlertButton,
+            OutageBoostButton,
+        ]
     return []
 
 
@@ -50,6 +54,19 @@ class ResetServiceTimerButton(GeneracEntity, ButtonEntity):
         await self.coordinator.async_reset_service_timer(self.device_id)
         if self.hass is not None and self.entity_id is not None:
             self.async_write_ha_state()
+
+
+class ClearMaintenanceAlertButton(GeneracEntity, ButtonEntity):
+    """Button to clear the active cloud maintenance alert in Mobile Link."""
+
+    entity_key = "clear_maintenance_alert"
+    entity_label = "Clear Maintenance Alert"
+
+    _attr_icon = "mdi:bell-check-outline"
+
+    async def async_press(self) -> None:
+        """Clear the active cloud maintenance alert and refresh device data."""
+        await self.coordinator.async_clear_maintenance_alert(self.device_id)
 
 
 class OutageBoostButton(GeneracEntity, ButtonEntity):

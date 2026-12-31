@@ -155,6 +155,18 @@
     },
     "update_failed": {
       "message": "Uventet feil ved oppdatering av Generac-data. Sjekk Home Assistant-loggene for detaljer."
+    },
+    "clear_maintenance_alert_shutting_down": {
+      "message": "Kan ikke fjerne vedlikeholdsvarselet mens integrasjonen avsluttes."
+    },
+    "clear_maintenance_alert_unavailable": {
+      "message": "Kan ikke fjerne vedlikeholdsvarselet fordi generatoren {device_id} er utilgjengelig."
+    },
+    "clear_maintenance_alert_auth_failed": {
+      "message": "Autentiseringen utløp under fjerning av vedlikeholdsvarselet. Autentiser integrasjonen på nytt for å fortsette."
+    },
+    "clear_maintenance_alert_failed": {
+      "message": "Kunne ikke fjerne vedlikeholdsvarselet. Sjekk Home Assistant-loggene for detaljer."
     }
   }
 }

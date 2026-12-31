@@ -155,6 +155,18 @@
     },
     "update_failed": {
       "message": "Erro inesperado ao atualizar os dados Generac. Verifique os registos do Home Assistant para mais detalhes."
+    },
+    "clear_maintenance_alert_shutting_down": {
+      "message": "Não é possível limpar o alerta de manutenção enquanto a integração está a encerrar."
+    },
+    "clear_maintenance_alert_unavailable": {
+      "message": "Não é possível limpar o alerta de manutenção porque o gerador {device_id} está indisponível."
+    },
+    "clear_maintenance_alert_auth_failed": {
+      "message": "A autenticação expirou ao limpar o alerta de manutenção. Volte a autenticar a integração para continuar."
+    },
+    "clear_maintenance_alert_failed": {
+      "message": "Falha ao limpar o alerta de manutenção. Verifique os registos do Home Assistant para mais detalhes."
     }
   }
 }

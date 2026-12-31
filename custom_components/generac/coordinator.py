@@ -6,13 +6,16 @@ import time
 from collections.abc import Mapping
 from datetime import timedelta
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .api import GeneracApiClient
+from .api import GeneracApiError
 from .api import InvalidCredentialsException
 from .api import SessionExpiredException
 from .auth import InvalidGrantError
@@ -138,10 +141,62 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         await self.readiness.async_reset_service_timer(
             device_id, current_run_time=current_run_time
         )
+        self.api.invalidate_maintenance_details(device_id)
         async_update_device_health_issues(
             self.hass, self._config_entry, self.data, self.readiness
         )
         self.async_update_listeners()
+        if not self._is_shutdown:
+            await self.async_request_refresh()
+
+    async def async_clear_maintenance_alert(self, device_id: str) -> None:
+        """Clear the active cloud maintenance alert in Mobile Link and refresh."""
+        if self._is_shutdown:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="clear_maintenance_alert_shutting_down",
+            )
+        item = (self.data or {}).get(device_id) if isinstance(self.data, dict) else None
+        apparatus_id = item.apparatus.apparatusId if isinstance(item, Item) else None
+        if apparatus_id is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="clear_maintenance_alert_unavailable",
+                translation_placeholders={"device_id": device_id},
+            )
+        try:
+            await self.api.clear_maintenance_alert(apparatus_id)
+        except (InvalidCredentialsException, InvalidGrantError) as ex:
+            _LOGGER.warning(
+                "Generac auth rejected while clearing maintenance alert for "
+                "generator %s, requesting reauth: %s",
+                apparatus_id,
+                ex,
+            )
+            self._config_entry.async_start_reauth(self.hass)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="clear_maintenance_alert_auth_failed",
+            ) from ex
+        except (
+            GeneracApiError,
+            SessionExpiredException,
+            OSError,
+            RuntimeError,
+            aiohttp.ClientError,
+        ) as ex:
+            _LOGGER.warning(
+                "Failed to clear maintenance alert for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="clear_maintenance_alert_failed",
+            ) from ex
+        self.api.invalidate_maintenance_details(device_id)
+        if not self._is_shutdown:
+            await self.async_request_refresh()
 
     @property
     def fast_scan_interval(self) -> int:

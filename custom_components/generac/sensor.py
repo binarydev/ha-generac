@@ -1,4 +1,6 @@
 """Sensor platform for generac."""
+import re
+from datetime import date
 from datetime import datetime
 from typing import Type
 
@@ -26,6 +28,7 @@ from .models import ApparatusDetailsPropertyType
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
 from .models import Item
+from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
 from .utils import entry_options
 from .utils import get_active_error_code
@@ -94,6 +97,7 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             # never orphaned; it reports unknown when the value is missing.
             SignalStrengthSensor,
             HoursUntilServiceSensor,
+            NextMaintenanceDateSensor,
             LastEventSensor,
         ]
         if _generator_fuel_level(item) is not None:
@@ -844,4 +848,162 @@ class LastEventSensor(GeneracEntity, SensorEntity):
         attrs["error_code"] = latest["error_code"]
         attrs["error_code_label"] = latest["error_code_label"]
         attrs["recent_events"] = serialized
+        return attrs
+
+
+_SCHEDULE_TYPE_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"\bschedule\s+a\b", re.IGNORECASE), "schedule_a", "Schedule A"),
+    (re.compile(r"\bschedule\s+b\b", re.IGNORECASE), "schedule_b", "Schedule B"),
+    (re.compile(r"\bschedule\s+c\b", re.IGNORECASE), "schedule_c", "Schedule C"),
+    (
+        re.compile(
+            r"\binspect\w*\b.*\bbattery\b|\bbattery\b.*\binspect\w*\b", re.IGNORECASE
+        ),
+        "battery_inspection",
+        "Battery Inspection",
+    ),
+)
+
+
+def _classify_maintenance_type(raw_type: str | None) -> tuple[str | None, str | None]:
+    """Classify a Mobile Link maintenance schedule type string into (key, label)."""
+    if not isinstance(raw_type, str):
+        return None, None
+    cleaned = raw_type.strip()
+    if not cleaned:
+        return None, None
+    for pattern, key, label in _SCHEDULE_TYPE_PATTERNS:
+        if pattern.search(cleaned):
+            return key, label
+    return None, cleaned
+
+
+def _parse_schedule_date(raw_date: str | None) -> date | None:
+    """Parse an ISO date or UTC timestamp from Mobile Link into a date."""
+    if not isinstance(raw_date, str):
+        return None
+    cleaned = raw_date.strip()
+    if not cleaned:
+        return None
+    if cleaned[-1] in ("Z", "z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(cleaned).date()
+    except ValueError:
+        return None
+
+
+def _parse_schedule_hours(raw_hours: object) -> int | float | None:
+    """Parse a maintenance schedule hours value into a non-negative number."""
+    val = _safe_float(raw_hours, "maintenance_hours")
+    if val is None or val < 0:
+        return None
+    if val.is_integer():
+        return int(val)
+    return val
+
+
+def _should_replace_schedule_entry(
+    existing_date: date | None,
+    existing_record: dict[str, object],
+    candidate_date: date | None,
+    candidate_record: dict[str, object],
+) -> bool:
+    """Return True if candidate should replace an existing entry with the same key."""
+    if candidate_date is not None:
+        if existing_date is None or candidate_date < existing_date:
+            return True
+        if candidate_date == existing_date:
+            return (
+                existing_record["hours"] is None
+                and candidate_record["hours"] is not None
+            )
+        return False
+    return (
+        existing_date is None
+        and existing_record["hours"] is None
+        and candidate_record["hours"] is not None
+    )
+
+
+def _normalize_maintenance_schedule(
+    schedule: list[MaintenanceScheduleItem],
+) -> tuple[
+    list[dict[str, object]],
+    tuple[date, dict[str, object]] | None,
+    dict[str, dict[str, object]],
+]:
+    """Normalize schedule entries, find the earliest dated entry, and deduplicate by key."""
+    normalized: list[dict[str, object]] = []
+    soonest: tuple[date, str, str, dict[str, object]] | None = None
+    best_by_key: dict[str, tuple[date | None, dict[str, object]]] = {}
+    for entry in schedule:
+        key, label = _classify_maintenance_type(entry.type)
+        parsed_date = _parse_schedule_date(entry.date)
+        parsed_hours = _parse_schedule_hours(entry.hours)
+        raw_type = entry.type.strip() if isinstance(entry.type, str) else None
+        record: dict[str, object] = {
+            "key": key,
+            "label": label,
+            "type": raw_type or None,
+            "date": parsed_date.isoformat() if parsed_date is not None else None,
+            "hours": parsed_hours,
+        }
+        normalized.append(record)
+        if parsed_date is not None:
+            sort_key = (parsed_date, label or "", raw_type or "")
+            if soonest is None or sort_key < soonest[:3]:
+                soonest = (parsed_date, label or "", raw_type or "", record)
+        if isinstance(key, str):
+            existing = best_by_key.get(key)
+            if existing is None or _should_replace_schedule_entry(
+                existing[0], existing[1], parsed_date, record
+            ):
+                best_by_key[key] = (parsed_date, record)
+    soonest_pair = (soonest[0], soonest[3]) if soonest is not None else None
+    deduped = {k: rec for k, (_, rec) in best_by_key.items()}
+    return normalized, soonest_pair, deduped
+
+
+class NextMaintenanceDateSensor(GeneracEntity, SensorEntity):
+    """Earliest official scheduled maintenance date reported by Mobile Link."""
+
+    entity_key = "next_maintenance_date"
+    entity_label = "Next Scheduled Maintenance"
+
+    _attr_device_class = SensorDeviceClass.DATE
+    _attr_icon = "mdi:calendar-clock"
+
+    @property
+    def native_value(self) -> date | None:
+        """Return the earliest scheduled maintenance date (including overdue items)."""
+        schedule = self.item.maintenanceSchedule
+        if not schedule:
+            return None
+        _, soonest, _ = _normalize_maintenance_schedule(schedule)
+        return soonest[0] if soonest is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        """Include the next maintenance item details and full normalized schedule."""
+        attrs = dict(super().extra_state_attributes)
+        schedule = self.item.maintenanceSchedule
+        if not schedule:
+            return attrs
+        normalized, soonest, best_by_key = _normalize_maintenance_schedule(schedule)
+        if soonest is not None:
+            next_item = soonest[1]
+            attrs["next_maintenance_type"] = next_item["label"]
+            attrs["next_maintenance_description"] = next_item["type"]
+            attrs["next_maintenance_hours"] = next_item["hours"]
+        else:
+            attrs["next_maintenance_type"] = None
+            attrs["next_maintenance_description"] = None
+            attrs["next_maintenance_hours"] = None
+
+        for key, entry in best_by_key.items():
+            attrs[f"{key}_date"] = entry["date"]
+            attrs[f"{key}_hours"] = entry["hours"]
+
+        attrs["schedule"] = normalized
         return attrs

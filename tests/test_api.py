@@ -8,6 +8,7 @@ import aiohttp
 import pytest
 from custom_components.generac import api as api_module
 from custom_components.generac.api import GeneracApiClient
+from custom_components.generac.api import GeneracApiError
 from custom_components.generac.api import InvalidCredentialsException
 from custom_components.generac.api import SessionExpiredException
 from custom_components.generac.auth import InvalidGrantError
@@ -17,6 +18,7 @@ from custom_components.generac.const import API_BASE
 from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DEVICE_TYPE_UNKNOWN
+from custom_components.generac.const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
 from custom_components.generac.const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
@@ -558,17 +560,18 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
         ],
     }
 
-    # Poll 1: initial fetch calls statusHistory for generator only (not propane).
+    # Poll 1: initial fetch calls statusHistory & maintenanceDetails for generator only.
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(_ok({"name": "Tank 1"})),
         _acm(_ok(hist_ready)),
+        _acm(AsyncMock(status=204)),
     ]
     res1 = await client.async_get_data()
     assert res1["1"].statusHistory[0].message == "Your generator is ready to run."
     assert res1["2"].statusHistory is None
-    assert mock_session.get.call_count == 4
+    assert mock_session.get.call_count == 5
 
     # Poll 2 (2 min later, same status): statusHistory skipped, cached value reused.
     now += 120.0
@@ -579,7 +582,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res2 = await client.async_get_data()
     assert res2["1"].statusHistory[0].message == "Your generator is ready to run."
-    assert mock_session.get.call_count == 7
+    assert mock_session.get.call_count == 8
 
     # Poll 3 (2 min later, apparatusStatus changed): immediate refetch.
     now += 120.0
@@ -591,7 +594,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res3 = await client.async_get_data()
     assert res3["1"].statusHistory[0].message == "Running due to Utility Loss"
-    assert mock_session.get.call_count == 11
+    assert mock_session.get.call_count == 12
 
     # Poll 4 (2 min later, eCodeLabel changed): immediate refetch.
     now += 120.0
@@ -603,7 +606,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res4 = await client.async_get_data()
     assert res4["1"].statusHistory[0].message == "Overcrank"
-    assert mock_session.get.call_count == 15
+    assert mock_session.get.call_count == 16
 
     # Poll 5 (after STATUS_HISTORY_MIN_INTERVAL_SECONDS, same state): periodic refetch.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -615,7 +618,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res5 = await client.async_get_data()
     assert res5["1"].statusHistory[0].eventOccurred == "2026-12-30T14:27:00.000Z"
-    assert mock_session.get.call_count == 19
+    assert mock_session.get.call_count == 20
 
     # Poll 6 (after interval, transient 204): keeps last cached history.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -686,11 +689,12 @@ async def test_async_get_data_retries_transient_once_and_throttles_4xx(
         ],
     }
 
-    # Poll 1: initial READY history.
+    # Poll 1: initial READY history (+ 204 for maintenanceDetails so it throttles).
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(_ok(hist_ready)),
+        _acm(AsyncMock(status=204)),
     ]
     res1 = await client.async_get_data()
     assert res1["1"].statusHistory[0].message == "Your generator is ready to run."
@@ -764,3 +768,399 @@ async def test_async_get_data_retries_transient_once_and_throttles_4xx(
     ]
     await client.async_get_data()
     assert mock_session.get.call_count == calls_after_401 + 2
+
+
+async def test_get_maintenance_details_success_and_error_isolation(
+    client, mock_session
+):
+    """get_maintenance_details parses schedule items and isolates 204/4xx/errors/malformed."""
+    payload = {
+        "maintenanceSchedule": [
+            {
+                "type": "Perform Schedule A items.",
+                "date": "2028-11-03T00:00:00Z",
+                "hours": "199",
+            },
+            "not-a-dict",
+            {"type": 12345},  # wrong type triggers dacite error -> skipped
+            {
+                "type": "Inspect battery",
+                "date": "2027-11-04T00:00:00Z",
+                "hours": None,
+            },
+        ],
+        "maintenanceHistory": [],
+    }
+    mock_session.get.return_value = _acm(_ok(payload))
+    schedule = await client.get_maintenance_details(42)
+    assert schedule is not None
+    assert len(schedule) == 2
+    assert schedule[0].type == "Perform Schedule A items."
+    assert schedule[0].date == "2028-11-03T00:00:00Z"
+    assert schedule[0].hours == "199"
+    assert schedule[1].type == "Inspect battery"
+    assert schedule[1].hours is None
+    assert (
+        mock_session.get.call_args.args[0]
+        == f"{API_BASE}/Apparatus/maintenanceDetails/42?pageNumber=1&pageSize=3&acceptLanguage=en"
+    )
+
+    # HTTP 204 -> None
+    mock_session.get.return_value = _acm(AsyncMock(status=204))
+    assert await client.get_maintenance_details(42) is None
+
+    # HTTP 403 and 404 -> None
+    for status_code in (403, 404):
+        err_resp = AsyncMock(status=status_code)
+        err_resp.text = AsyncMock(return_value="Client Error")
+        mock_session.get.return_value = _acm(err_resp)
+        assert await client.get_maintenance_details(42) is None
+
+    # Transport error -> None
+    mock_session.get.side_effect = [
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+    ]
+    assert await client.get_maintenance_details(42) is None
+    mock_session.get.side_effect = None
+
+    # Non-dict payload -> None
+    mock_session.get.return_value = _acm(_ok(["unexpected"]))
+    assert await client.get_maintenance_details(42) is None
+
+    # Missing/non-list maintenanceSchedule -> None
+    mock_session.get.return_value = _acm(_ok({"maintenanceSchedule": "invalid"}))
+    assert await client.get_maintenance_details(42) is None
+
+
+async def test_async_get_data_throttles_maintenance_details_and_refetches(
+    client, mock_session, monkeypatch
+):
+    """Maintenance details throttle by interval, refetch on alert change or invalidation, and prune stale caches."""
+    now = 3000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR},
+        {"apparatusId": 2, "name": "Tank 1", "type": DEVICE_TYPE_PROPANE_MONITOR},
+    ]
+    sched_1 = {
+        "maintenanceSchedule": [
+            {
+                "type": "Perform Schedule A items.",
+                "date": "2028-11-03T00:00:00Z",
+                "hours": "199",
+            }
+        ]
+    }
+    sched_2 = {
+        "maintenanceSchedule": [
+            {
+                "type": "Perform Schedule A items.",
+                "date": "2029-11-03T00:00:00Z",
+                "hours": "200",
+            }
+        ]
+    }
+    sched_3 = {
+        "maintenanceSchedule": [
+            {
+                "type": "Inspect battery",
+                "date": "2027-11-04T00:00:00Z",
+                "hours": None,
+            }
+        ]
+    }
+
+    # Poll 1: initial fetch calls maintenanceDetails for generator only.
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(_ok(sched_1)),  # maintenanceDetails
+    ]
+    res1 = await client.async_get_data()
+    assert res1["1"].maintenanceSchedule[0].hours == "199"
+    assert res1["2"].maintenanceSchedule is None
+
+    # Poll 2 (10 min later, same alert): maintenanceDetails skipped, cache reused.
+    now += 600.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res2 = await client.async_get_data()
+    assert res2["1"].maintenanceSchedule[0].hours == "199"
+
+    # Poll 3 (hasMaintenanceAlert flipped to True): immediate refetch.
+    now += 60.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": True})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(_ok(sched_2)),
+    ]
+    res3 = await client.async_get_data()
+    assert res3["1"].maintenanceSchedule[0].hours == "200"
+
+    # Poll 4 (explicit invalidation): immediate refetch.
+    client.invalidate_maintenance_details("1")
+    now += 60.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": True})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(_ok(sched_3)),
+    ]
+    res4 = await client.async_get_data()
+    assert res4["1"].maintenanceSchedule[0].type == "Inspect battery"
+
+    # Poll 5 (after MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS, 204): keeps cached schedule.
+    now += MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": True})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+    ]
+    res5 = await client.async_get_data()
+    assert res5["1"].maintenanceSchedule[0].type == "Inspect battery"
+
+    # Poll 5b (after interval, empty schedule []): updates cache to empty list.
+    now += MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": True})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(_ok({"maintenanceSchedule": []})),  # maintenanceDetails
+    ]
+    res5b = await client.async_get_data()
+    assert res5b["1"].maintenanceSchedule == []
+
+    # Poll 6 (generator removed): prunes stale maintenance cache entries.
+    mock_session.get.side_effect = [
+        _acm(_ok([apparatus_list[1]])),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res6 = await client.async_get_data()
+    assert list(res6) == ["2"]
+    assert client._maintenance_cache._entries == {}
+
+
+async def test_invalidate_maintenance_details_during_inflight_fetch(
+    client, monkeypatch
+):
+    """Invalidating during an in-flight fetch prevents stale data from clobbering throttle."""
+    now = 5000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    stale_schedule = [
+        api_module.MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2026-01-01T00:00:00Z",
+            hours="0",
+        )
+    ]
+    fresh_schedule = [
+        api_module.MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2028-11-03T00:00:00Z",
+            hours="200",
+        )
+    ]
+
+    calls = 0
+
+    async def fake_fetch(apparatus_id, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            # Simulate user pressing Clear Maintenance Alert while poll is in flight.
+            client.invalidate_maintenance_details("1")
+            return stale_schedule, True
+        return fresh_schedule, True
+
+    monkeypatch.setattr(client, "_get_maintenance_details_result", fake_fetch)
+
+    item1 = Item(
+        apparatus=Apparatus(apparatusId=1, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(hasMaintenanceAlert=False),
+    )
+    await client._async_attach_maintenance_details({"1": item1})
+    assert item1.maintenanceSchedule is None
+    assert client._maintenance_cache.should_fetch("1", False, now) is True
+
+    # Next poll immediately fetches fresh schedule (not throttled for 6 hours).
+    item2 = Item(
+        apparatus=Apparatus(apparatusId=1, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(hasMaintenanceAlert=False),
+    )
+    await client._async_attach_maintenance_details({"1": item2})
+    assert calls == 2
+    assert item2.maintenanceSchedule == fresh_schedule
+
+
+async def test_attach_maintenance_details_skips_generator_without_apparatus_id(client):
+    """Generators missing apparatusId are skipped without calling the API."""
+    item = Item(
+        apparatus=Apparatus(apparatusId=None, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(apparatusStatus=1),
+    )
+    await client._async_attach_maintenance_details({"none": item})
+    assert item.maintenanceSchedule is None
+    assert client._maintenance_cache._entries == {}
+
+
+async def test_maintenance_details_transient_retry_and_4xx_throttling(
+    client, mock_session, mock_auth, monkeypatch
+):
+    """5xx retries once then throttles; 401/403 throttle immediately without token refresh."""
+    now = 4000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR}
+    ]
+    err_503 = AsyncMock(status=503)
+    err_503.text = AsyncMock(return_value="Unavailable")
+
+    # Poll 1: transient 503 on maintenanceDetails -> allows 1 retry on Poll 2.
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(err_503),  # maintenanceDetails
+    ]
+    await client.async_get_data()
+
+    # Poll 2: retries maintenanceDetails once -> still 503 -> throttles.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+        _acm(err_503),
+    ]
+    await client.async_get_data()
+    calls_after_retry = mock_session.get.call_count
+
+    # Poll 3: throttled (no maintenanceDetails GET).
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+    ]
+    await client.async_get_data()
+    assert mock_session.get.call_count == calls_after_retry + 2
+
+    # Poll 4 (after interval): 401 throttles immediately without refreshing token.
+    now += MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=401)),  # maintenanceDetails
+    ]
+    await client.async_get_data()
+    mock_auth.force_refresh.assert_not_awaited()
+    calls_after_401 = mock_session.get.call_count
+
+    # Poll 5: still throttled after 401.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
+    ]
+    await client.async_get_data()
+    assert mock_session.get.call_count == calls_after_401 + 2
+
+
+async def test_clear_maintenance_alert_and_delete_endpoint(
+    client, mock_session, mock_auth
+):
+    """clear_maintenance_alert handles 200/204, 401 refresh, 4xx/5xx, and transport errors."""
+    # 204 success
+    mock_session.delete.return_value = _acm(AsyncMock(status=204))
+    await client.clear_maintenance_alert(123)
+    assert (
+        mock_session.delete.call_args.args[0]
+        == f"{API_BASE}/Apparatus/123/clearMaintenanceAlert"
+    )
+    assert mock_session.delete.call_args.kwargs["headers"]["Authorization"] == (
+        "Bearer fake-at"
+    )
+
+    # 200 and 202 success
+    for status_code in (200, 202):
+        mock_session.delete.return_value = _acm(AsyncMock(status=status_code))
+        await client.clear_maintenance_alert(123)
+
+    # 401 -> force_refresh -> retry succeeds
+    mock_auth.force_refresh = AsyncMock(return_value="refreshed-tok")
+    mock_session.delete.side_effect = [
+        _acm(AsyncMock(status=401)),
+        _acm(AsyncMock(status=204)),
+    ]
+    await client.clear_maintenance_alert(123)
+    mock_auth.force_refresh.assert_awaited_once_with("fake-at")
+    assert mock_session.delete.call_args.kwargs["headers"]["Authorization"] == (
+        "Bearer refreshed-tok"
+    )
+
+    # 401 after refresh -> SessionExpiredException
+    mock_auth.force_refresh = AsyncMock(return_value="refreshed-tok")
+    mock_session.delete.side_effect = [
+        _acm(AsyncMock(status=401)),
+        _acm(AsyncMock(status=401)),
+    ]
+    with pytest.raises(SessionExpiredException) as exc_info:
+        await client.clear_maintenance_alert(123)
+    assert exc_info.value.status_code == 401
+
+    # 401 with allow_refresh=False -> SessionExpiredException without refresh
+    mock_auth.force_refresh = AsyncMock()
+    mock_session.delete.side_effect = [_acm(AsyncMock(status=401))]
+    with pytest.raises(SessionExpiredException) as exc_info:
+        await client.delete_endpoint(
+            "/Apparatus/123/clearMaintenanceAlert", allow_refresh=False
+        )
+    assert exc_info.value.status_code == 401
+    mock_auth.force_refresh.assert_not_awaited()
+
+    # InvalidGrantError during force_refresh -> InvalidCredentialsException
+    mock_auth.force_refresh = AsyncMock(side_effect=InvalidGrantError("expired"))
+    mock_session.delete.side_effect = [_acm(AsyncMock(status=401))]
+    with pytest.raises(InvalidCredentialsException):
+        await client.clear_maintenance_alert(123)
+
+    # InvalidGrantError during ensure_access_token -> InvalidCredentialsException
+    mock_auth.ensure_access_token = AsyncMock(side_effect=InvalidGrantError("expired"))
+    with pytest.raises(InvalidCredentialsException):
+        await client.clear_maintenance_alert(123)
+    mock_auth.ensure_access_token = AsyncMock(return_value="fake-at")
+
+    # 403 with body text -> SessionExpiredException
+    err_403 = AsyncMock(status=403)
+    err_403.text = AsyncMock(return_value="Forbidden")
+    mock_session.delete.side_effect = [_acm(err_403)]
+    with pytest.raises(SessionExpiredException) as exc_info:
+        await client.clear_maintenance_alert(123)
+    assert exc_info.value.status_code == 403
+
+    # 500 with unreadable body -> SessionExpiredException
+    err_500 = AsyncMock(status=500)
+    err_500.text = AsyncMock(side_effect=RuntimeError("bad decode"))
+    mock_session.delete.side_effect = [_acm(err_500)]
+    with pytest.raises(SessionExpiredException) as exc_info:
+        await client.clear_maintenance_alert(123)
+    assert exc_info.value.status_code == 500
+
+    # Transport error -> GeneracApiError
+    mock_session.delete.side_effect = [
+        _acm_raising(aiohttp.ClientConnectionError("network down"))
+    ]
+    with pytest.raises(GeneracApiError, match="DELETE .* failed"):
+        await client.clear_maintenance_alert(123)
