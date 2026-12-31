@@ -16,6 +16,7 @@ from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import Item
+from custom_components.generac.models import MaintenanceScheduleItem
 from custom_components.generac.models import Subscription
 from dacite import from_dict
 from homeassistant.core import HomeAssistant
@@ -87,10 +88,15 @@ NEW_SUFFIXES = {
             "exercise_minutes",
             "error_code",
             "hours_until_service",
+            "next_maintenance_date",
             "last_event",
         ],
         "binary_sensor": ["missed_exercise"],
-        "button": ["reset_service_timer", "boost_polling"],
+        "button": [
+            "reset_service_timer",
+            "clear_maintenance_alert",
+            "boost_polling",
+        ],
     },
     PROPANE_ID: {
         "sensor": [
@@ -286,12 +292,18 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         _unique_id(GENERATOR_ID, "hours_until_service"): (
             "sensor.generator_hours_until_service"
         ),
+        _unique_id(GENERATOR_ID, "next_maintenance_date"): (
+            "sensor.generator_next_scheduled_maintenance"
+        ),
         _unique_id(GENERATOR_ID, "last_event"): "sensor.generator_last_event",
         _unique_id(GENERATOR_ID, "missed_exercise"): (
             "binary_sensor.generator_missed_exercise"
         ),
         _unique_id(GENERATOR_ID, "reset_service_timer"): (
             "button.generator_reset_maintenance_timer"
+        ),
+        _unique_id(GENERATOR_ID, "clear_maintenance_alert"): (
+            "button.generator_clear_maintenance_alert"
         ),
         _unique_id(GENERATOR_ID, "boost_polling"): (
             "button.generator_outage_boost_poll"
@@ -310,9 +322,16 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
     }
     assert hass.states.get("sensor.generator_exercise_duration").state == "12.0"
     assert hass.states.get("sensor.generator_hours_until_service").state == "100.0"
+    assert (
+        hass.states.get("sensor.generator_next_scheduled_maintenance").state
+        == "unknown"
+    )
     assert hass.states.get("binary_sensor.generator_missed_exercise").state == "off"
     assert (
         hass.states.get("button.generator_reset_maintenance_timer").state == "unknown"
+    )
+    assert (
+        hass.states.get("button.generator_clear_maintenance_alert").state == "unknown"
     )
     assert hass.states.get("button.generator_outage_boost_poll").state == "unknown"
     assert hass.states.get("sensor.generator_error_code").state == "unknown"
@@ -336,11 +355,19 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         == devices[_unique_id(GENERATOR_ID, "status")]
     )
     assert (
+        devices[_unique_id(GENERATOR_ID, "next_maintenance_date")]
+        == devices[_unique_id(GENERATOR_ID, "status")]
+    )
+    assert (
         devices[_unique_id(GENERATOR_ID, "missed_exercise")]
         == devices[_unique_id(GENERATOR_ID, "status")]
     )
     assert (
         devices[_unique_id(GENERATOR_ID, "reset_service_timer")]
+        == devices[_unique_id(GENERATOR_ID, "status")]
+    )
+    assert (
+        devices[_unique_id(GENERATOR_ID, "clear_maintenance_alert")]
         == devices[_unique_id(GENERATOR_ID, "status")]
     )
     assert (
@@ -387,6 +414,18 @@ async def test_conditional_vpp_and_subscription_entities_register(hass: HomeAssi
     gen.apparatusDetail.subscription = Subscription(
         type=1, status=2, isLegacy=False, isDunning=True
     )
+    gen.maintenanceSchedule = [
+        MaintenanceScheduleItem(
+            type="Inspect battery",
+            date="2027-11-04T00:00:00Z",
+            hours=None,
+        ),
+        MaintenanceScheduleItem(
+            type="Perform Schedule A items.",
+            date="2028-11-03T00:00:00Z",
+            hours="199",
+        ),
+    ]
 
     with patch(
         "custom_components.generac.api.GeneracApiClient.async_get_data",
@@ -426,6 +465,13 @@ async def test_conditional_vpp_and_subscription_entities_register(hass: HomeAssi
         ).state
         == "E1505"
     )
+    maint_state = hass.states.get(
+        by_unique_id[_unique_id(GENERATOR_ID, "next_maintenance_date")].entity_id
+    )
+    assert maint_state.state == "2027-11-04"
+    assert maint_state.attributes["next_maintenance_type"] == "Battery Inspection"
+    assert maint_state.attributes["schedule_a_date"] == "2028-11-03"
+    assert maint_state.attributes["schedule_a_hours"] == 199
 
 
 async def test_error_code_run_log_code_suppressed_in_registry(hass: HomeAssistant):
@@ -549,7 +595,7 @@ def test_every_entity_class_declares_its_own_stable_key():
         and issubclass(obj, GeneracEntity)
         and obj is not GeneracEntity
     ]
-    assert len(classes) == 45
+    assert len(classes) == 47
     keys = {}
     for cls in classes:
         assert "entity_key" in vars(cls), cls.__name__

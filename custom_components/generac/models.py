@@ -278,8 +278,18 @@ class StatusHistoryEvent:
 
 
 @dataclass
+class MaintenanceScheduleItem:
+    """Single maintenance schedule entry returned by `/Apparatus/maintenanceDetails`."""
+
+    type: Optional[str] = None
+    date: Optional[str] = None
+    hours: Optional[str | int | float] = None
+
+
+@dataclass
 class Item:
     apparatus: Apparatus
     apparatusDetail: ApparatusDetail
     empty: bool = False
     statusHistory: Optional[list[StatusHistoryEvent]] = None
+    maintenanceSchedule: Optional[list[MaintenanceScheduleItem]] = None

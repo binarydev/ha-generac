@@ -155,6 +155,18 @@
     },
     "update_failed": {
       "message": "Erreur inattendue lors de la mise à jour des données Generac. Consultez les journaux Home Assistant pour plus de détails."
+    },
+    "clear_maintenance_alert_shutting_down": {
+      "message": "Impossible d'effacer l'alerte d'entretien pendant l'arrêt de l'intégration."
+    },
+    "clear_maintenance_alert_unavailable": {
+      "message": "Impossible d'effacer l'alerte d'entretien car le générateur {device_id} n'est pas disponible."
+    },
+    "clear_maintenance_alert_auth_failed": {
+      "message": "L'authentification a expiré lors de l'effacement de l'alerte d'entretien. Réauthentifiez l'intégration pour continuer."
+    },
+    "clear_maintenance_alert_failed": {
+      "message": "Échec de l'effacement de l'alerte d'entretien : {error}"
     }
   }
 }
