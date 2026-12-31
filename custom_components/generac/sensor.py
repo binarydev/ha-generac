@@ -1,4 +1,5 @@
 """Sensor platform for generac."""
+import math
 import re
 from datetime import date
 from datetime import datetime
@@ -90,6 +91,8 @@ _GENERATOR_FUEL_TYPE_KEYS: dict[str, str] = {
     str(int(GeneratorFuelType.DIESEL)): "diesel",
 }
 
+# Yellowstone oil level codes (detail property 130):
+# 0/4 = Fault, 1 = Low, 2/3 = Good.
 _OIL_LEVEL_KEYS: dict[str, str] = {
     "0": "fault",
     "1": "low",
@@ -149,6 +152,15 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
         ]
         if _generator_fuel_level(item) is not None:
             lst.append(FuelLevelSensor)
+        if _generator_fuel_type(item) is not None:
+            lst.append(FuelTypeSensor)
+        if (
+            _detail_property_enum(
+                item, ApparatusDetailsPropertyType.OIL_LEVEL, _OIL_LEVEL_KEYS
+            )
+            is not None
+        ):
+            lst.append(OilLevelSensor)
         for prop_type, sensor_cls in _CONDITIONAL_GENERATOR_DETAIL_SENSORS:
             if _detail_property_text(item, prop_type) is not None:
                 lst.append(sensor_cls)
@@ -242,10 +254,40 @@ def _detail_property_text(item: Item, property_type: int) -> str | None:
     val = get_detail_property_value(item, property_type)
     if val is None or isinstance(val, (bool, dict, list)):
         return None
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
     cleaned = str(val).strip()
     if not cleaned:
         return None
     return cleaned[:_MAX_PROPERTY_TEXT_LENGTH]
+
+
+def _detail_property_enum(
+    item: Item, property_type: int, mapping: dict[str, str]
+) -> str | None:
+    """Return a mapped enum translation key for a detail property, or None."""
+    val = get_detail_property_value(item, property_type)
+    if isinstance(val, float) and math.isfinite(val) and val.is_integer():
+        raw = str(int(val))
+    else:
+        raw = _detail_property_text(item, property_type)
+    if raw is None:
+        return None
+    return mapping.get(raw)
+
+
+def _generator_fuel_type(item: Item) -> str | None:
+    """Return normalized generator fuel type enum key (detail property 88), or None."""
+    mapped = _detail_property_enum(
+        item, ApparatusDetailsPropertyType.FUEL_TYPE, _GENERATOR_FUEL_TYPE_KEYS
+    )
+    if mapped is not None:
+        return mapped
+    raw = _detail_property_text(item, ApparatusDetailsPropertyType.FUEL_TYPE)
+    if raw is None:
+        return None
+    normalized = re.sub(r"[\s_-]+", " ", raw.lower())
+    return _FUEL_TYPE_KEYS.get(normalized)
 
 
 def _remaining_gallons(item: Item) -> float | None:
@@ -668,12 +710,7 @@ class FuelTypeSensor(GeneracEntity, SensorEntity):
     def native_value(self):
         """Return the fuel type translation key."""
         if self._effective_device_type == DEVICE_TYPE_GENERATOR:
-            raw = _detail_property_text(
-                self.item, ApparatusDetailsPropertyType.FUEL_TYPE
-            )
-            if raw is None:
-                return None
-            return _GENERATOR_FUEL_TYPE_KEYS.get(raw)
+            return _generator_fuel_type(self.item)
         raw = get_prop_value(self.aparatus_detail.tuProperties, 0, None)
         if raw is None:
             return "propane"
@@ -688,15 +725,16 @@ class OilLevelSensor(GeneracEntity, SensorEntity):
 
     entity_key = "oil_level"
 
+    device_class = SensorDeviceClass.ENUM
+    options = ["good", "low", "fault"]
     _attr_icon = "mdi:oil-level"
 
     @property
     def native_value(self):
-        """Return the reported oil level translation key or raw string."""
-        raw = _detail_property_text(self.item, ApparatusDetailsPropertyType.OIL_LEVEL)
-        if raw is None:
-            return None
-        return _OIL_LEVEL_KEYS.get(raw, raw)
+        """Return the reported oil level translation key."""
+        return _detail_property_enum(
+            self.item, ApparatusDetailsPropertyType.OIL_LEVEL, _OIL_LEVEL_KEYS
+        )
 
 
 class WifiNameSensor(GeneracEntity, SensorEntity):
@@ -748,8 +786,6 @@ class WifiStationStatusSensor(GeneracEntity, SensorEntity):
 _CONDITIONAL_GENERATOR_DETAIL_SENSORS: tuple[
     tuple[ApparatusDetailsPropertyType, Type[GeneracEntity]], ...
 ] = (
-    (ApparatusDetailsPropertyType.FUEL_TYPE, FuelTypeSensor),
-    (ApparatusDetailsPropertyType.OIL_LEVEL, OilLevelSensor),
     (ApparatusDetailsPropertyType.WIFI_NAME, WifiNameSensor),
     (ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION, G3FirmwareVersionSensor),
     (ApparatusDetailsPropertyType.WIFI_STATION_STATUS, WifiStationStatusSensor),

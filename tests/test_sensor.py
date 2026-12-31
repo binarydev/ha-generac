@@ -1501,7 +1501,7 @@ def test_additional_generator_detail_property_sensors_conditional():
     ):
         assert cls not in baseline
 
-    # Empty, whitespace, bool, dict, and list values do not create sensors.
+    # Empty, whitespace, bool, and non-finite float values do not create sensors.
     gen.apparatusDetail.properties.extend(
         [
             ApparatusDetail.Property(
@@ -1514,17 +1514,17 @@ def test_additional_generator_detail_property_sensors_conditional():
             ),
             ApparatusDetail.Property(
                 name="WiFi Name",
-                value=True,
+                value=False,
                 type=ApparatusDetailsPropertyType.WIFI_NAME,
             ),
             ApparatusDetail.Property(
                 name="G3 Firmware",
-                value={"major": 1},
+                value=float("nan"),
                 type=ApparatusDetailsPropertyType.G3_FIRMWARE_VERSION,
             ),
             ApparatusDetail.Property(
                 name="WiFi Status",
-                value=["ok"],
+                value=float("inf"),
                 type=ApparatusDetailsPropertyType.WIFI_STATION_STATUS,
             ),
         ]
@@ -1545,7 +1545,7 @@ def test_additional_generator_detail_property_sensors_conditional():
             name="Fuel Type", value="1", type=ApparatusDetailsPropertyType.FUEL_TYPE
         ),
         ApparatusDetail.Property(
-            name="Oil Level", value="OK", type=ApparatusDetailsPropertyType.OIL_LEVEL
+            name="Oil Level", value="2", type=ApparatusDetailsPropertyType.OIL_LEVEL
         ),
         ApparatusDetail.Property(
             name="WIFI STATION SSID/Name",
@@ -1586,7 +1586,7 @@ def test_additional_generator_detail_property_sensor_values_and_metadata():
         ),
         ApparatusDetail.Property(
             name="Oil Level",
-            value="  Normal  ",
+            value="  2  ",
             type=ApparatusDetailsPropertyType.OIL_LEVEL,
         ),
         ApparatusDetail.Property(
@@ -1609,11 +1609,13 @@ def test_additional_generator_detail_property_sensor_values_and_metadata():
     fuel_type = FuelTypeSensor(coordinator, entry, "12345", gen)
     assert fuel_type.native_value == "natural_gas"
     assert fuel_type.translation_key == "fuel_type"
+    assert fuel_type.device_class == SensorDeviceClass.ENUM
     assert fuel_type.entity_category == EntityCategory.DIAGNOSTIC
 
     oil_level = OilLevelSensor(coordinator, entry, "12345", gen)
-    assert oil_level.native_value == "Normal"
+    assert oil_level.native_value == "good"
     assert oil_level.translation_key == "oil_level"
+    assert oil_level.device_class == SensorDeviceClass.ENUM
     assert oil_level.entity_category is None
     assert oil_level.icon == "mdi:oil-level"
 
@@ -1646,16 +1648,23 @@ def test_additional_generator_detail_property_sensor_values_and_metadata():
 @pytest.mark.parametrize(
     ("raw_value", "expected"),
     [
-        ("0", "liquid_propane"),
-        (0, "liquid_propane"),
+        ("0", "propane"),
+        (0, "propane"),
+        (0.0, "propane"),
         ("1", "natural_gas"),
+        (1.0, "natural_gas"),
         ("2", "diesel"),
-        ("9", "9"),
-        ("Bi-Fuel", "Bi-Fuel"),
+        (2.0, "diesel"),
+        ("Liquid Propane", "propane"),
+        ("Natural Gas", "natural_gas"),
+        ("9", None),
+        ("Bi-Fuel", None),
+        (float("nan"), None),
+        (float("inf"), None),
     ],
 )
 def test_generator_fuel_type_mapping(raw_value, expected):
-    """Generator FuelType maps Mobile Link codes to translation keys and passes unknown values through."""
+    """Generator FuelType maps Mobile Link codes/labels to enum keys and returns None for unknown values."""
     gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
     gen.apparatusDetail.properties = [
         ApparatusDetail.Property(
@@ -1672,15 +1681,19 @@ def test_generator_fuel_type_mapping(raw_value, expected):
     ("raw_value", "expected"),
     [
         ("0", "fault"),
+        (0, "fault"),
         ("1", "low"),
+        (1, "low"),
         ("2", "good"),
+        (2.0, "good"),
         ("3", "good"),
-        ("4", "fault"),
-        ("Normal", "Normal"),
+        (" 4 ", "fault"),
+        ("Normal", None),
+        (float("nan"), None),
     ],
 )
 def test_generator_oil_level_mapping(raw_value, expected):
-    """OilLevel maps Yellowstone codes to translation keys and passes unknown values through."""
+    """OilLevel maps Yellowstone codes to enum keys and returns None for unknown values."""
     gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
     gen.apparatusDetail.properties = [
         ApparatusDetail.Property(

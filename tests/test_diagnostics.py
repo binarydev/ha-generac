@@ -169,7 +169,17 @@ async def test_diagnostics_redacts_wifi_name_property_and_preserves_others(hass)
                     ApparatusDetail.Property(
                         name="WIFI STATION SSID/Name",
                         value="SecretHomeWiFiStr",
-                        type="136",
+                        type=" 136 ",
+                    ),
+                    ApparatusDetail.Property(
+                        name="Bool Type Prop",
+                        value="KeepMe",
+                        type=True,
+                    ),
+                    ApparatusDetail.Property(
+                        name="None Type Prop",
+                        value="KeepMeToo",
+                        type=None,
                     ),
                     ApparatusDetail.Property(
                         name="G3 Firmware Version", value="1.4.2", type=137
@@ -191,7 +201,9 @@ async def test_diagnostics_redacts_wifi_name_property_and_preserves_others(hass)
     props = diagnostics["data"]["device_0"]["apparatusDetail"]["properties"]
     assert props == [
         {"name": "WIFI STATION SSID/Name", "value": "REDACTED", "type": 136},
-        {"name": "WIFI STATION SSID/Name", "value": "REDACTED", "type": "136"},
+        {"name": "WIFI STATION SSID/Name", "value": "REDACTED", "type": " 136 "},
+        {"name": "Bool Type Prop", "value": "KeepMe", "type": True},
+        {"name": "None Type Prop", "value": "KeepMeToo", "type": None},
         {"name": "G3 Firmware Version", "value": "1.4.2", "type": 137},
         {"name": "Wifi Station Status", "value": "Connected", "type": 138},
         {"name": "Oil Level", "value": "OK", "type": 130},

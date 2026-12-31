@@ -573,7 +573,7 @@ async def test_diesel_generator_fuel_level_coexists_with_propane_monitor(
     assert gen_fuel_type.entity_id == "sensor.generator_fuel_type"
     assert propane_fuel_type.entity_id == "sensor.propane_tank_fuel_type"
     assert hass.states.get(gen_fuel_type.entity_id).state == "diesel"
-    assert hass.states.get(propane_fuel_type.entity_id).state == "Propane"
+    assert hass.states.get(propane_fuel_type.entity_id).state == "propane"
 
     for propane_only in (
         "capacity",
@@ -654,6 +654,7 @@ async def test_additional_generator_detail_sensors_register(hass: HomeAssistant)
         reg_entry = by_unique_id[_unique_id(GENERATOR_ID, key)]
         assert reg_entry.entity_id == entity_id
         assert reg_entry.device_id == gen_device_id
+        assert reg_entry.translation_key == key
         state = hass.states.get(entity_id)
         assert state.state == state_val
         assert state.attributes["friendly_name"] == friendly_name
