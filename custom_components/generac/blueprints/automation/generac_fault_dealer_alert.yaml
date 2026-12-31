@@ -74,9 +74,9 @@ triggers:
   - trigger: state
     entity_id: !input status_sensor
     to:
-      - "Warning"
-      - "Fault"
-      - "Communication Issue"
+      - "warning"
+      - "fault"
+      - "communication_issue"
   - trigger: state
     entity_id: !input warning_sensor
     to: "on"
@@ -98,12 +98,12 @@ actions:
     data:
       title: >-
         {%- if trigger.entity_id == maintenance_entity -%}
-        Generac Maintenance Alert ({{ states(status_entity) }})
+        Generac Maintenance Alert ({{ state_translated(status_entity) }})
         {%- else -%}
-        Generac Alert: {{ states(status_entity) }}
+        Generac Alert: {{ state_translated(status_entity) }}
         {%- endif -%}
       message: |-
-        {%- set status = states(status_entity) -%}
+        {%- set status = state_translated(status_entity) -%}
         {%- set details = states(status_text_entity) -%}
         {%- set dealer = states(dealer_name_entity) -%}
         {%- set phone = states(dealer_phone_entity) -%}

@@ -276,7 +276,13 @@
         "name": "Enhetens SSID"
       },
       "device_type": {
-        "name": "Enhetstype"
+        "name": "Enhetstype",
+        "state": {
+          "wifi": "Wi-Fi",
+          "ethernet": "Ethernet",
+          "mobile_data": "Mobildata",
+          "lte_tankutility_v2": "LTE Tank Utility v2"
+        }
       },
       "error_code": {
         "name": "Feilkode"
@@ -291,7 +297,13 @@
         "name": "Drivstoffnivå"
       },
       "fuel_type": {
-        "name": "Drivstofftype"
+        "name": "Drivstofftype",
+        "state": {
+          "propane": "Propan",
+          "natural_gas": "Naturgass",
+          "diesel": "Diesel",
+          "heating_oil": "Fyringsolje"
+        }
       },
       "hours_until_service": {
         "name": "Timer til service"
@@ -336,7 +348,20 @@
         "name": "Signalstyrke"
       },
       "status": {
-        "name": "Status"
+        "name": "Status",
+        "state": {
+          "ready": "Klar",
+          "running": "Kjører",
+          "exercising": "Testkjører",
+          "warning": "Advarsel",
+          "fault": "Feil",
+          "communication_issue": "Kommunikasjonsproblem",
+          "disconnected": "Frakoblet",
+          "switched_off": "Slått av",
+          "service_mode": "Servicemodus",
+          "online": "Tilkoblet",
+          "offline": "Ikke tilkoblet"
+        }
       },
       "status_label": {
         "name": "Statusetikett"

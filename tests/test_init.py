@@ -710,6 +710,11 @@ def test_translations_parity_and_options_coverage():
         }
         for platform, module in entity_platforms.items()
     }
+    expected_enum_states = {
+        "status": set(sensor.StatusSensor.options),
+        "device_type": set(sensor.DeviceTypeSensor.options),
+        "fuel_type": set(sensor.FuelTypeSensor.options),
+    }
 
     for path in sorted(translations_dir.glob("*.json")):
         locale_data = json.loads(path.read_text(encoding="utf-8"))
@@ -733,6 +738,14 @@ def test_translations_parity_and_options_coverage():
                 assert locale_data["entity"][platform][entity_key][
                     "name"
                 ], f"{path.name}:{platform}.{entity_key}"
+        for sensor_key, states in expected_enum_states.items():
+            translated_states = locale_data["entity"]["sensor"][sensor_key]["state"]
+            assert "unknown" not in states, f"{path.name}:sensor.{sensor_key}"
+            assert set(translated_states) == states, f"{path.name}:sensor.{sensor_key}"
+            for state_key in translated_states:
+                assert re_translation_key.match(
+                    state_key
+                ), f"{path.name}:sensor.{sensor_key}.{state_key}"
         for key, en_text in en_flat.items():
             assert _placeholders(locale_flat[key]) == _placeholders(
                 en_text

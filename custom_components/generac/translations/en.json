@@ -276,7 +276,13 @@
         "name": "Device SSID"
       },
       "device_type": {
-        "name": "Device Type"
+        "name": "Device Type",
+        "state": {
+          "wifi": "Wi-Fi",
+          "ethernet": "Ethernet",
+          "mobile_data": "Mobile Data",
+          "lte_tankutility_v2": "LTE Tank Utility v2"
+        }
       },
       "error_code": {
         "name": "Error Code"
@@ -291,7 +297,13 @@
         "name": "Fuel Level"
       },
       "fuel_type": {
-        "name": "Fuel Type"
+        "name": "Fuel Type",
+        "state": {
+          "propane": "Propane",
+          "natural_gas": "Natural Gas",
+          "diesel": "Diesel",
+          "heating_oil": "Heating Oil"
+        }
       },
       "hours_until_service": {
         "name": "Hours Until Service"
@@ -336,7 +348,20 @@
         "name": "Signal Strength"
       },
       "status": {
-        "name": "Status"
+        "name": "Status",
+        "state": {
+          "ready": "Ready",
+          "running": "Running",
+          "exercising": "Exercising",
+          "warning": "Warning",
+          "fault": "Fault",
+          "communication_issue": "Communication Issue",
+          "disconnected": "Disconnected",
+          "switched_off": "Switched Off",
+          "service_mode": "Service Mode",
+          "online": "Online",
+          "offline": "Offline"
+        }
       },
       "status_label": {
         "name": "Status Label"
