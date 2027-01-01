@@ -346,6 +346,9 @@
       "protection_time": {
         "name": "Tempo de proteção"
       },
+      "rated_power": {
+        "name": "Potência nominal"
+      },
       "remaining_fuel": {
         "name": "Combustível restante"
       },
@@ -379,6 +382,9 @@
       },
       "status_text": {
         "name": "Texto de estado"
+      },
+      "warranty_expiration": {
+        "name": "Expiração da garantia"
       },
       "wifi_name": {
         "name": "Nome Wi-Fi"

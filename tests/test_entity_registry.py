@@ -14,12 +14,17 @@ from custom_components.generac.const import CONF_REFRESH_TOKEN
 from custom_components.generac.const import CONF_USERNAME
 from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
+from custom_components.generac.models import ApparatusAttribute
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusInfo
+from custom_components.generac.models import ApparatusProperty
+from custom_components.generac.models import ApparatusWarranty
 from custom_components.generac.models import Item
 from custom_components.generac.models import MaintenanceScheduleItem
 from custom_components.generac.models import Subscription
 from dacite import from_dict
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -90,6 +95,8 @@ NEW_SUFFIXES = {
             "hours_until_service",
             "next_maintenance_date",
             "last_event",
+            "rated_power",
+            "warranty_expiration",
         ],
         "binary_sensor": ["missed_exercise"],
         "button": [
@@ -296,6 +303,10 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
             "sensor.generator_next_scheduled_maintenance"
         ),
         _unique_id(GENERATOR_ID, "last_event"): "sensor.generator_last_event",
+        _unique_id(GENERATOR_ID, "rated_power"): "sensor.generator_rated_power",
+        _unique_id(
+            GENERATOR_ID, "warranty_expiration"
+        ): "sensor.generator_warranty_expiration",
         _unique_id(GENERATOR_ID, "missed_exercise"): (
             "binary_sensor.generator_missed_exercise"
         ),
@@ -326,6 +337,11 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         hass.states.get("sensor.generator_next_scheduled_maintenance").state
         == "unknown"
     )
+    # Disabled-by-default diagnostic sensors are registered but disabled.
+    for disabled_key in ("rated_power", "warranty_expiration"):
+        reg_entry = by_unique_id[_unique_id(GENERATOR_ID, disabled_key)]
+        assert reg_entry.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+        assert hass.states.get(reg_entry.entity_id) is None
     assert hass.states.get("binary_sensor.generator_missed_exercise").state == "off"
     assert (
         hass.states.get("button.generator_reset_maintenance_timer").state == "unknown"
@@ -356,6 +372,14 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
     )
     assert (
         devices[_unique_id(GENERATOR_ID, "next_maintenance_date")]
+        == devices[_unique_id(GENERATOR_ID, "status")]
+    )
+    assert (
+        devices[_unique_id(GENERATOR_ID, "rated_power")]
+        == devices[_unique_id(GENERATOR_ID, "status")]
+    )
+    assert (
+        devices[_unique_id(GENERATOR_ID, "warranty_expiration")]
         == devices[_unique_id(GENERATOR_ID, "status")]
     )
     assert (
@@ -660,6 +684,162 @@ async def test_additional_generator_detail_sensors_register(hass: HomeAssistant)
         assert state.attributes["friendly_name"] == friendly_name
 
 
+async def test_specifications_mac_populates_device_registry_connections(
+    hass: HomeAssistant,
+):
+    """Valid MAC address in specifications is attached to the HA device registry entry."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    gen = _generator()
+    gen.specifications = ApparatusInfo(
+        productType="Air-Cooled",
+        description="16KW GUARDIAN-NO T/SW AL",
+        properties=[
+            ApparatusProperty(name="MAC Address", value="AA:BB:CC:DD:EE:FF"),
+        ],
+        attributes=[
+            ApparatusAttribute(name="Rated Output", value="16 kW", type=1),
+        ],
+    )
+    gen.warranty = ApparatusWarranty(
+        description="5 Year Limited",
+        startDate="2021-02-26T00:00:00",
+        expirationDate="2026-02-25T00:00:00",
+        duration="5 Years",
+    )
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        return_value={GENERATOR_ID: gen},
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    dev_reg = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(dev_reg, ENTRY_ID)
+    assert len(devices) == 1
+    assert devices[0].connections == {(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")}
+
+
+async def test_specifications_mac_updates_device_registry_on_later_poll(
+    hass: HomeAssistant,
+):
+    """If specifications fails at startup and arrives on a later poll, device connections update."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    gen_initial = _generator()
+    gen_later = _generator()
+    gen_later.specifications = ApparatusInfo(
+        properties=[ApparatusProperty(name="MAC Address", value="AA:BB:CC:DD:EE:FF")]
+    )
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        side_effect=[{GENERATOR_ID: gen_initial}, {GENERATOR_ID: gen_later}],
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        dev_reg = dr.async_get(hass)
+        devices = dr.async_entries_for_config_entry(dev_reg, ENTRY_ID)
+        assert len(devices) == 1
+        assert devices[0].connections == set()
+
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        devices = dr.async_entries_for_config_entry(dev_reg, ENTRY_ID)
+        assert len(devices) == 1
+        assert devices[0].connections == {
+            (dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")
+        }
+
+
+async def test_specifications_mac_collision_does_not_fail_poll(
+    hass: HomeAssistant, caplog
+):
+    """If another device in the entry already owns the MAC, warn once and stay online."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        unique_id="user@example.com",
+        data={
+            CONF_USERNAME: "user@example.com",
+            CONF_REFRESH_TOKEN: "rt",
+            CONF_DPOP_PEM: DPoPKey.generate().to_pem_str(),
+        },
+    )
+    entry.add_to_hass(hass)
+
+    dev_reg = dr.async_get(hass)
+    dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "other-device")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")},
+        name="Other Generator",
+    )
+
+    gen_initial = _generator()
+    gen_later = _generator()
+    gen_later.specifications = ApparatusInfo(
+        properties=[ApparatusProperty(name="MAC Address", value="AA:BB:CC:DD:EE:FF")]
+    )
+
+    with patch(
+        "custom_components.generac.api.GeneracApiClient.async_get_data",
+        side_effect=[
+            {GENERATOR_ID: gen_initial},
+            {GENERATOR_ID: gen_later},
+            {GENERATOR_ID: gen_later},
+        ],
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator = hass.data[DOMAIN][entry.entry_id]
+        caplog.clear()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert coordinator.last_update_success is True
+        assert coordinator.is_online is True
+        collision_warnings = [
+            rec
+            for rec in caplog.records
+            if "Skipping MAC connection update" in rec.message
+        ]
+        assert len(collision_warnings) == 1
+        gen_device = next(
+            d
+            for d in dr.async_entries_for_config_entry(dev_reg, ENTRY_ID)
+            if (DOMAIN, GENERATOR_ID) in d.identifiers
+        )
+        assert gen_device.connections == set()
+
+
 def test_every_entity_class_declares_its_own_stable_key():
     """No entity class may inherit or infer its unique_id suffix."""
     from custom_components.generac import binary_sensor
@@ -677,7 +857,7 @@ def test_every_entity_class_declares_its_own_stable_key():
         and issubclass(obj, GeneracEntity)
         and obj is not GeneracEntity
     ]
-    assert len(classes) == 51
+    assert len(classes) == 53
     keys = {}
     for cls in classes:
         assert "entity_key" in vars(cls), cls.__name__

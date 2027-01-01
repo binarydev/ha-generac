@@ -9,9 +9,12 @@ from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DOMAIN
 from custom_components.generac.models import Apparatus
+from custom_components.generac.models import ApparatusAttribute
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import ApparatusDetailsPropertyType
+from custom_components.generac.models import ApparatusInfo
 from custom_components.generac.models import ApparatusStatus
+from custom_components.generac.models import ApparatusWarranty
 from custom_components.generac.models import Item
 from custom_components.generac.models import MaintenanceScheduleItem
 from custom_components.generac.models import StatusHistoryEvent
@@ -47,6 +50,7 @@ from custom_components.generac.sensor import OrientationSensor
 from custom_components.generac.sensor import OutdoorTemperatureSensor
 from custom_components.generac.sensor import PanelIDSensor
 from custom_components.generac.sensor import ProtectionTimeSensor
+from custom_components.generac.sensor import RatedPowerSensor
 from custom_components.generac.sensor import RemainingFuelSensor
 from custom_components.generac.sensor import RunTimeSensor
 from custom_components.generac.sensor import sensors
@@ -55,12 +59,14 @@ from custom_components.generac.sensor import SignalStrengthSensor
 from custom_components.generac.sensor import StatusLabelSensor
 from custom_components.generac.sensor import StatusSensor
 from custom_components.generac.sensor import StatusTextSensor
+from custom_components.generac.sensor import WarrantyExpirationSensor
 from custom_components.generac.sensor import WifiNameSensor
 from custom_components.generac.sensor import WifiStationStatusSensor
 from custom_components.generac.utils import get_active_error_code
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.components.sensor.const import SensorStateClass
 from homeassistant.const import EntityCategory
+from homeassistant.const import UnitOfPower
 from homeassistant.const import UnitOfTemperature
 from homeassistant.const import UnitOfTime
 from homeassistant.const import UnitOfVolume
@@ -1704,3 +1710,151 @@ def test_generator_oil_level_mapping(raw_value, expected):
     ]
     sensor = OilLevelSensor(MagicMock(), MagicMock(), "12345", gen)
     assert sensor.native_value == expected
+
+
+def test_rated_power_sensor_parsing_and_attributes():
+    """RatedPowerSensor parses kW/W strings, handles kVA safely, and exposes diagnostic metadata."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    assert RatedPowerSensor in sensors(gen)
+
+    # Without specifications
+    sensor = RatedPowerSensor(MagicMock(), MagicMock(), "12345", gen)
+    assert sensor.entity_key == "rated_power"
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor.entity_registry_enabled_default is False
+    assert sensor.device_class == SensorDeviceClass.POWER
+    assert sensor.native_unit_of_measurement == UnitOfPower.KILO_WATT
+    assert sensor.native_value is None
+    assert "rated_output" not in sensor.extra_state_attributes
+
+    # Standard "16 kW" string + productType & description
+    gen.specifications = ApparatusInfo(
+        productType="Air-Cooled",
+        description="16KW GUARDIAN-NO T/SW AL",
+        attributes=[
+            ApparatusAttribute(name="Voltage", value="240 V", type=0),
+            ApparatusAttribute(name="Rated Output", value="16 kW", type=1),
+        ],
+    )
+    assert sensor.native_value == 16.0
+    attrs = sensor.extra_state_attributes
+    assert attrs["rated_output"] == "16 kW"
+    assert attrs["product_type"] == "Air-Cooled"
+    assert attrs["description"] == "16KW GUARDIAN-NO T/SW AL"
+
+    # Watts converted to kW
+    gen.specifications = ApparatusInfo(
+        attributes=[ApparatusAttribute(name="Output", value="24,000 W")]
+    )
+    assert sensor.native_value == 24.0
+    assert sensor.extra_state_attributes["rated_output"] == "24,000 W"
+
+    # Numeric value with kW-named attribute (skipping bool/non-kW numeric/blank first)
+    gen.specifications = ApparatusInfo(
+        attributes=[
+            ApparatusAttribute(name="Rated Power Flag", value=True),
+            ApparatusAttribute(name="Rated Power Count", value=4),
+            ApparatusAttribute(name="Rated Power Empty", value="   "),
+            ApparatusAttribute(name="Rated kW", value=22),
+        ]
+    )
+    assert sensor.native_value == 22.0
+
+    # Plain numeric string with kW-named attribute
+    gen.specifications = ApparatusInfo(
+        attributes=[
+            ApparatusAttribute(name="Rated kW", value="7.5"),
+        ]
+    )
+    assert sensor.native_value == 7.5
+
+    # kVA unit returns None for kW sensor while preserving raw rated_output attribute;
+    # unrelated or lower-priority attributes cannot hijack native_value or fallback_raw.
+    gen.specifications = ApparatusInfo(
+        attributes=[
+            ApparatusAttribute(name="Fuel Capacity", value="50 gal"),
+            ApparatusAttribute(name="Rated Output", value="20 kVA"),
+            ApparatusAttribute(name="Battery Charger", value="120 W"),
+            ApparatusAttribute(name="Output", value="10 kW"),
+        ]
+    )
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes["rated_output"] == "20 kVA"
+
+    # Excluded accessory power attributes do not beat Rated Output
+    gen.specifications = ApparatusInfo(
+        attributes=[
+            ApparatusAttribute(name="Charger Output", value="50 W"),
+            ApparatusAttribute(name="Rated Output", value="22 kW"),
+        ]
+    )
+    assert sensor.native_value == 22.0
+
+    # Negative, decimal-comma, malformed-comma, range, slash, sub-milliwatt, and underscore inputs
+    for bad_value in (
+        "0 kW",
+        "-16 kW",
+        "-500 W",
+        "1,5 kW",
+        "16,5 kW",
+        "1,2345 kW",
+        "1,234,56 kW",
+        "16-22 kW",
+        "14/16 kW",
+        "0.1 W",
+    ):
+        gen.specifications = ApparatusInfo(
+            attributes=[ApparatusAttribute(name="Rated Output", value=bad_value)]
+        )
+        assert sensor.native_value is None, bad_value
+
+    gen.specifications = ApparatusInfo(
+        attributes=[ApparatusAttribute(name="Rated kW", value="1_6")]
+    )
+    assert sensor.native_value is None
+
+
+def test_warranty_expiration_sensor():
+    """WarrantyExpirationSensor parses naive ISO dates and exposes warranty metadata."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    assert WarrantyExpirationSensor in sensors(gen)
+
+    # Without warranty
+    sensor = WarrantyExpirationSensor(MagicMock(), MagicMock(), "12345", gen)
+    assert sensor.entity_key == "warranty_expiration"
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor.entity_registry_enabled_default is False
+    assert sensor.device_class == SensorDeviceClass.DATE
+    assert sensor.native_value is None
+    assert "description" not in sensor.extra_state_attributes
+
+    # Full warranty payload (naive ISO timestamps without timezone suffix)
+    gen.warranty = ApparatusWarranty(
+        number="11",
+        description="3 Years Parts, 2 Years Labor, 2 Years Travel, 5 Years Engine & Alternator",
+        startDate="2021-02-26T00:00:00",
+        expirationDate="2026-02-25T00:00:00",
+        duration="5 Years",
+        lastUpdated="2026-12-29T13:59:19",
+    )
+    assert sensor.native_value == date(2026, 2, 25)
+    attrs = sensor.extra_state_attributes
+    assert (
+        attrs["description"]
+        == "3 Years Parts, 2 Years Labor, 2 Years Travel, 5 Years Engine & Alternator"
+    )
+    assert attrs["start_date"] == "2021-02-26"
+    assert attrs["duration"] == "5 Years"
+
+    # Missing / invalid dates, .NET DateTime.MinValue, and blank strings
+    gen.warranty = ApparatusWarranty(
+        description="   ",
+        startDate="0001-01-01T00:00:00",
+        expirationDate="invalid",
+        duration=None,
+    )
+    assert sensor.native_value is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["description"] is None
+    assert attrs["start_date"] is None
+    assert attrs["duration"] is None

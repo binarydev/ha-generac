@@ -19,7 +19,9 @@ from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DEVICE_TYPE_UNKNOWN
 from custom_components.generac.const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+from custom_components.generac.const import SPECIFICATIONS_MIN_INTERVAL_SECONDS
 from custom_components.generac.const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
+from custom_components.generac.const import WARRANTY_MIN_INTERVAL_SECONDS
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import Item
@@ -560,18 +562,20 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
         ],
     }
 
-    # Poll 1: initial fetch calls statusHistory & maintenanceDetails for generator only.
+    # Poll 1: initial fetch calls statusHistory, maintenanceDetails, specifications & warranty for generator only.
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(_ok({"name": "Tank 1"})),
         _acm(_ok(hist_ready)),
         _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
     ]
     res1 = await client.async_get_data()
     assert res1["1"].statusHistory[0].message == "Your generator is ready to run."
     assert res1["2"].statusHistory is None
-    assert mock_session.get.call_count == 5
+    assert mock_session.get.call_count == 7
 
     # Poll 2 (2 min later, same status): statusHistory skipped, cached value reused.
     now += 120.0
@@ -582,7 +586,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res2 = await client.async_get_data()
     assert res2["1"].statusHistory[0].message == "Your generator is ready to run."
-    assert mock_session.get.call_count == 8
+    assert mock_session.get.call_count == 10
 
     # Poll 3 (2 min later, apparatusStatus changed): immediate refetch.
     now += 120.0
@@ -594,7 +598,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res3 = await client.async_get_data()
     assert res3["1"].statusHistory[0].message == "Running due to Utility Loss"
-    assert mock_session.get.call_count == 12
+    assert mock_session.get.call_count == 14
 
     # Poll 4 (2 min later, eCodeLabel changed): immediate refetch.
     now += 120.0
@@ -606,7 +610,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res4 = await client.async_get_data()
     assert res4["1"].statusHistory[0].message == "Overcrank"
-    assert mock_session.get.call_count == 16
+    assert mock_session.get.call_count == 18
 
     # Poll 5 (after STATUS_HISTORY_MIN_INTERVAL_SECONDS, same state): periodic refetch.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -618,7 +622,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res5 = await client.async_get_data()
     assert res5["1"].statusHistory[0].eventOccurred == "2026-12-30T14:27:00.000Z"
-    assert mock_session.get.call_count == 20
+    assert mock_session.get.call_count == 22
 
     # Poll 6 (after interval, transient 204): keeps last cached history.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -689,11 +693,13 @@ async def test_async_get_data_retries_transient_once_and_throttles_4xx(
         ],
     }
 
-    # Poll 1: initial READY history (+ 204 for maintenanceDetails so it throttles).
+    # Poll 1: initial READY history (+ 204 for maintenanceDetails, specifications, warranty).
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(_ok(hist_ready)),
+        _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
     ]
     res1 = await client.async_get_data()
@@ -879,6 +885,8 @@ async def test_async_get_data_throttles_maintenance_details_and_refetches(
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(_ok(sched_1)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # specifications
+        _acm(AsyncMock(status=204)),  # warranty
     ]
     res1 = await client.async_get_data()
     assert res1["1"].maintenanceSchedule[0].hours == "199"
@@ -1034,6 +1042,8 @@ async def test_maintenance_details_transient_retry_and_4xx_throttling(
         _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(err_503),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # specifications
+        _acm(AsyncMock(status=204)),  # warranty
     ]
     await client.async_get_data()
 
@@ -1164,3 +1174,239 @@ async def test_clear_maintenance_alert_and_delete_endpoint(
     ]
     with pytest.raises(GeneracApiError, match="DELETE .* failed"):
         await client.clear_maintenance_alert(123)
+
+
+async def test_get_specifications_success_and_error_isolation(client, mock_session):
+    """get_specifications parses ApparatusInfo and isolates 204/4xx/errors/malformed."""
+    payload = {
+        "apparatusId": 42,
+        "apparatusName": "Home Generator",
+        "productType": "Air-Cooled",
+        "description": "16KW GUARDIAN-NO T/SW AL",
+        "properties": [
+            {"name": "MAC Address", "value": "AA:BB:CC:DD:EE:FF", "type": "Device"},
+            None,
+            "not-a-dict",
+            {"name": 12345},  # bad type -> skipped without dropping valid entries
+            {"name": "Tags", "value": ["a", "b"], "type": "Meta"},
+            {"name": "Serial Number", "value": "3001234567", "type": "General"},
+        ],
+        "attributes": [
+            None,
+            "not-a-dict",
+            {"name": 12345},  # bad type -> skipped without dropping valid entries
+            {"name": "Rated Output", "value": "16 kW", "type": 1},
+        ],
+    }
+    mock_session.get.return_value = _acm(_ok(payload))
+    specs = await client.get_specifications(42)
+    assert specs is not None
+    assert specs.productType == "Air-Cooled"
+    assert specs.description == "16KW GUARDIAN-NO T/SW AL"
+    assert len(specs.properties) == 3
+    assert specs.properties[0].name == "MAC Address"
+    assert specs.properties[1].value == ["a", "b"]
+    assert len(specs.attributes) == 1
+    assert specs.attributes[0].value == "16 kW"
+    assert (
+        mock_session.get.call_args.args[0] == f"{API_BASE}/Apparatus/specifications/42"
+    )
+
+    # HTTP 204 -> None
+    mock_session.get.return_value = _acm(AsyncMock(status=204))
+    assert await client.get_specifications(42) is None
+
+    # HTTP 403 and 404 -> None
+    for status_code in (403, 404):
+        err_resp = AsyncMock(status=status_code)
+        err_resp.text = AsyncMock(return_value="Client Error")
+        mock_session.get.return_value = _acm(err_resp)
+        assert await client.get_specifications(42) is None
+
+    # Transport error -> None
+    mock_session.get.side_effect = [
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+    ]
+    assert await client.get_specifications(42) is None
+    mock_session.get.side_effect = None
+
+    # Non-dict payload -> None
+    mock_session.get.return_value = _acm(_ok(["unexpected"]))
+    assert await client.get_specifications(42) is None
+
+    # Malformed field type triggers dacite error -> None
+    mock_session.get.return_value = _acm(_ok({"apparatusId": "not-an-int"}))
+    assert await client.get_specifications(42) is None
+
+
+async def test_get_warranty_success_and_error_isolation(client, mock_session):
+    """get_warranty parses ApparatusWarranty and isolates 204/4xx/errors/malformed."""
+    payload = {
+        "number": "11",
+        "description": "3 Years Parts, 2 Years Labor, 2 Years Travel, 5 Years Engine & Alternator",
+        "startDate": "2021-02-26T00:00:00",
+        "expirationDate": "2026-02-25T00:00:00",
+        "duration": "5 Years",
+        "lastUpdated": "2026-12-29T13:59:19",
+    }
+    mock_session.get.return_value = _acm(_ok(payload))
+    warranty = await client.get_warranty(42)
+    assert warranty is not None
+    assert warranty.number == "11"
+    assert warranty.expirationDate == "2026-02-25T00:00:00"
+    assert warranty.duration == "5 Years"
+    assert mock_session.get.call_args.args[0] == f"{API_BASE}/Apparatus/42/warranty"
+
+    # HTTP 204 -> None
+    mock_session.get.return_value = _acm(AsyncMock(status=204))
+    assert await client.get_warranty(42) is None
+
+    # HTTP 403 and 404 -> None
+    for status_code in (403, 404):
+        err_resp = AsyncMock(status=status_code)
+        err_resp.text = AsyncMock(return_value="Client Error")
+        mock_session.get.return_value = _acm(err_resp)
+        assert await client.get_warranty(42) is None
+
+    # Transport error -> None
+    mock_session.get.side_effect = [
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+        _acm_raising(aiohttp.ClientConnectionError("boom")),
+    ]
+    assert await client.get_warranty(42) is None
+    mock_session.get.side_effect = None
+
+    # Non-dict payload -> None
+    mock_session.get.return_value = _acm(_ok(["unexpected"]))
+    assert await client.get_warranty(42) is None
+
+    # Malformed field type triggers dacite error -> None
+    mock_session.get.return_value = _acm(_ok({"description": 12345}))
+    assert await client.get_warranty(42) is None
+
+
+async def test_async_get_data_specs_and_warranty_independent_caching_and_throttling(
+    client, mock_session, mock_auth, monkeypatch
+):
+    """Specifications and warranty are cached/throttled independently on a 24h cadence."""
+    now = 10000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR},
+        {"apparatusId": 2, "name": "Tank 1", "type": DEVICE_TYPE_PROPANE_MONITOR},
+    ]
+    specs_v1 = {
+        "description": "16KW GUARDIAN",
+        "attributes": [{"name": "Rated Output", "value": "16 kW", "type": 1}],
+    }
+    specs_v2 = {
+        "description": "22KW GUARDIAN",
+        "attributes": [{"name": "Rated Output", "value": "22 kW", "type": 1}],
+    }
+    warranty_v1 = {
+        "description": "5 Year Limited",
+        "startDate": "2021-02-26T00:00:00",
+        "expirationDate": "2026-02-25T00:00:00",
+        "duration": "5 Years",
+    }
+    err_404 = AsyncMock(status=404)
+    err_404.text = AsyncMock(return_value="Not Found")
+    err_503 = AsyncMock(status=503)
+    err_503.text = AsyncMock(return_value="Unavailable")
+
+    # Poll 1: specs succeeds (200), warranty fails with 404 (throttled independently).
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(_ok(specs_v1)),  # specifications
+        _acm(err_404),  # warranty
+    ]
+    res1 = await client.async_get_data()
+    assert res1["1"].specifications.description == "16KW GUARDIAN"
+    assert res1["1"].warranty is None
+    assert res1["2"].specifications is None
+    assert res1["2"].warranty is None
+
+    # Poll 2 (1 hour later): both specs and warranty are throttled; cached specs reused.
+    now += 3600.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+    ]
+    res2 = await client.async_get_data()
+    assert res2["1"].specifications.description == "16KW GUARDIAN"
+    assert res2["1"].warranty is None
+
+    # Poll 3 (after 24 hours): specs returns 503 (retries once), warranty succeeds (200).
+    now += max(SPECIFICATIONS_MIN_INTERVAL_SECONDS, WARRANTY_MIN_INTERVAL_SECONDS)
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(err_503),  # specifications (transient -> retries once)
+        _acm(_ok(warranty_v1)),  # warranty
+    ]
+    res3 = await client.async_get_data()
+    assert res3["1"].specifications.description == "16KW GUARDIAN"
+    assert res3["1"].warranty.expirationDate == "2026-02-25T00:00:00"
+
+    # Poll 4 (2 min later): specs retries once and succeeds; warranty stays throttled.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(_ok(specs_v2)),  # specifications retry
+    ]
+    res4 = await client.async_get_data()
+    assert res4["1"].specifications.description == "22KW GUARDIAN"
+    assert res4["1"].warranty.expirationDate == "2026-02-25T00:00:00"
+
+    # Poll 5 (after 24 hours): 401 on warranty throttles without token refresh; 204 keeps cached specs.
+    now += max(SPECIFICATIONS_MIN_INTERVAL_SECONDS, WARRANTY_MIN_INTERVAL_SECONDS)
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # specifications
+        _acm(AsyncMock(status=401)),  # warranty
+    ]
+    res5 = await client.async_get_data()
+    mock_auth.force_refresh.assert_not_awaited()
+    assert res5["1"].specifications.description == "22KW GUARDIAN"
+    assert res5["1"].warranty.expirationDate == "2026-02-25T00:00:00"
+
+    # Poll 6 (generator removed): prunes specs & warranty caches.
+    mock_session.get.side_effect = [
+        _acm(_ok([apparatus_list[1]])),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res6 = await client.async_get_data()
+    assert list(res6) == ["2"]
+    assert client._specifications_cache._entries == {}
+    assert client._warranty_cache._entries == {}
+
+
+async def test_attach_specs_and_warranty_skip_generator_without_apparatus_id(client):
+    """Generators missing apparatusId are skipped for specifications and warranty."""
+    item = Item(
+        apparatus=Apparatus(apparatusId=None, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(apparatusStatus=1),
+    )
+    await client._async_attach_specifications({"none": item})
+    await client._async_attach_warranty({"none": item})
+    assert item.specifications is None
+    assert item.warranty is None
+    assert client._specifications_cache._entries == {}
+    assert client._warranty_cache._entries == {}

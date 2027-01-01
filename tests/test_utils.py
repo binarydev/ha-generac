@@ -5,11 +5,16 @@ from unittest.mock import MagicMock
 import pytest
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusInfo
+from custom_components.generac.models import ApparatusProperty
 from custom_components.generac.models import Item
 from custom_components.generac.utils import async_client_session
 from custom_components.generac.utils import entry_options
+from custom_components.generac.utils import extract_specifications_mac
 from custom_components.generac.utils import get_active_error_code
 from custom_components.generac.utils import get_detail_property_value
+from custom_components.generac.utils import is_formatted_mac_address
+from custom_components.generac.utils import normalize_mac_address
 from custom_components.generac.utils import safe_float
 from custom_components.generac.utils import safe_float_option
 from custom_components.generac.utils import safe_int_option
@@ -158,3 +163,65 @@ def test_get_active_error_code_filtering() -> None:
         )
         == "47"
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("AA:BB:CC:DD:EE:FF", "aa:bb:cc:dd:ee:ff"),
+        ("aa-bb-cc-dd-ee-ff", "aa:bb:cc:dd:ee:ff"),
+        ("aabb.ccdd.eeff", "aa:bb:cc:dd:ee:ff"),
+        ("AABBCCDDEEFF", "aa:bb:cc:dd:ee:ff"),
+        ("  02:23:45:67:89:ab  ", "02:23:45:67:89:ab"),
+        ("00:00:00:00:00:00", None),
+        ("00-00-00-00-00-00", None),
+        ("000000000000", None),
+        ("FF:FF:FF:FF:FF:FF", None),
+        ("01:00:5e:00:00:01", None),
+        ("33:33:00:00:00:01", None),
+        ("01:23:45:67:89:ab", None),
+        ("AA:BB-CC:DD:EE:FF", None),
+        ("AA:BB:CC:DD:EE", None),
+        ("GG:HH:II:JJ:KK:LL", None),
+        ("", None),
+        (None, None),
+        (123456, None),
+    ],
+)
+def test_normalize_mac_address(raw, expected):
+    """normalize_mac_address validates and canonicalizes 48-bit unicast MAC addresses."""
+    assert normalize_mac_address(raw) == expected
+
+
+def test_is_formatted_mac_address():
+    """is_formatted_mac_address matches separated MAC strings only."""
+    assert is_formatted_mac_address("AA:BB:CC:DD:EE:FF") is True
+    assert is_formatted_mac_address("aa-bb-cc-dd-ee-ff") is True
+    assert is_formatted_mac_address("aabb.ccdd.eeff") is True
+    assert is_formatted_mac_address("AABBCCDDEEFF") is False
+    assert is_formatted_mac_address("not-a-mac") is False
+
+
+def test_extract_specifications_mac():
+    """extract_specifications_mac finds the first valid device MAC property."""
+    assert extract_specifications_mac(None) is None
+    assert extract_specifications_mac(ApparatusInfo(properties=[])) is None
+    specs = ApparatusInfo(
+        properties=[
+            ApparatusProperty(name=None, value="12:34:56:78:9A:BC"),
+            ApparatusProperty(name="Model Number", value="G0070360"),
+            ApparatusProperty(name="Gateway MAC", value="12:34:56:78:9A:BC"),
+            ApparatusProperty(name="Wi-Fi BSSID", value="12:34:56:78:9A:BC"),
+            ApparatusProperty(name="mac_address", value="00:00:00:00:00:00"),
+            ApparatusProperty(name="wifi_mac", value="12:34:56:78:9A:BC"),
+        ]
+    )
+    assert extract_specifications_mac(specs) == "12:34:56:78:9a:bc"
+    specs_camel = ApparatusInfo(
+        properties=[ApparatusProperty(name="macAddr", value="AA:BB:CC:DD:EE:FF")]
+    )
+    assert extract_specifications_mac(specs_camel) == "aa:bb:cc:dd:ee:ff"
+    specs_invalid = ApparatusInfo(
+        properties=[ApparatusProperty(name="MAC Address", value="00:00:00:00:00:00")]
+    )
+    assert extract_specifications_mac(specs_invalid) is None

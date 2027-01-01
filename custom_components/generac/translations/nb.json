@@ -346,6 +346,9 @@
       "protection_time": {
         "name": "Beskyttelsestid"
       },
+      "rated_power": {
+        "name": "Nominell effekt"
+      },
       "remaining_fuel": {
         "name": "Gjenværende drivstoff"
       },
@@ -379,6 +382,9 @@
       },
       "status_text": {
         "name": "Statustekst"
+      },
+      "warranty_expiration": {
+        "name": "Garantiutløp"
       },
       "wifi_name": {
         "name": "Wi-Fi-navn"
