@@ -642,9 +642,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res7 = await client.async_get_data()
     assert list(res7) == ["2"]
-    assert client._status_history_cache == {}
-    assert client._status_history_last_fetch == {}
-    assert client._status_history_last_state == {}
+    assert client._status_history_cache._entries == {}
 
 
 async def test_attach_status_history_skips_generator_without_apparatus_id(client):
@@ -655,7 +653,7 @@ async def test_attach_status_history_skips_generator_without_apparatus_id(client
     )
     await client._async_attach_status_history({"none": item})
     assert item.statusHistory is None
-    assert client._status_history_cache == {}
+    assert client._status_history_cache._entries == {}
 
 
 async def test_async_get_data_retries_transient_once_and_throttles_4xx(
@@ -1000,7 +998,7 @@ async def test_invalidate_maintenance_details_during_inflight_fetch(
     )
     await client._async_attach_maintenance_details({"1": item1})
     assert item1.maintenanceSchedule is None
-    assert client._maintenance_cache.should_fetch("1", False, now) is True
+    assert client._maintenance_cache.should_fetch("1", now, state=False) is True
 
     # Next poll immediately fetches fresh schedule (not throttled for 6 hours).
     item2 = Item(
@@ -1410,3 +1408,107 @@ async def test_attach_specs_and_warranty_skip_generator_without_apparatus_id(cli
     assert item.warranty is None
     assert client._specifications_cache._entries == {}
     assert client._warranty_cache._entries == {}
+
+
+async def test_status_history_cache_retries_408_copies_and_accepts_empty_list(
+    client, mock_session, monkeypatch
+):
+    """HTTP 408 retries once before throttling; cached lists are copied; [] updates cache."""
+    now = 3000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR}
+    ]
+    err_408 = AsyncMock(status=408)
+    err_408.text = AsyncMock(return_value="Request Timeout")
+
+    # Poll 1: initial HTTP 408 does not throttle, so Poll 2 retries
+    # (+ 204 for maintenanceDetails, specifications, and warranty so they throttle).
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(err_408),
+        _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
+    ]
+    res1 = await client.async_get_data()
+    assert res1["1"].statusHistory is None
+
+    # Poll 2 (2 min later): retries and succeeds.
+    now += 120.0
+    hist = {
+        "apparatusId": 1,
+        "statusHistory": [
+            {
+                "eventOccurred": "2026-12-30T14:00:00Z",
+                "type": 1,
+                "message": "Ready",
+                "eCode": 0,
+                "eCodeLabel": None,
+            }
+        ],
+    }
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(_ok(hist)),
+    ]
+    res2 = await client.async_get_data()
+    assert res2["1"].statusHistory is not None
+    assert len(res2["1"].statusHistory) == 1
+    # Mutating the returned list must not mutate the cache.
+    res2["1"].statusHistory.clear()
+
+    # Poll 3 (2 min later): throttled, returns intact shallow copy.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+    ]
+    res3 = await client.async_get_data()
+    assert res3["1"].statusHistory is not None
+    assert [e.message for e in res3["1"].statusHistory] == ["Ready"]
+
+    # Poll 4 (after interval): empty list replaces prior cached events.
+    now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(_ok({"apparatusId": 1, "statusHistory": []})),
+    ]
+    res4 = await client.async_get_data()
+    assert res4["1"].statusHistory == []
+
+    # Poll 5 & 6 (after interval): two consecutive 408s retry once, then throttle.
+    now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
+    calls_before_408 = mock_session.get.call_count
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(err_408),
+    ]
+    res5 = await client.async_get_data()
+    assert res5["1"].statusHistory == []
+    assert mock_session.get.call_count == calls_before_408 + 3
+
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+        _acm(err_408),
+    ]
+    res6 = await client.async_get_data()
+    assert res6["1"].statusHistory == []
+    calls_after_second_408 = mock_session.get.call_count
+    assert calls_after_second_408 == calls_before_408 + 6
+
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
+    ]
+    res7 = await client.async_get_data()
+    assert res7["1"].statusHistory == []
+    assert mock_session.get.call_count == calls_after_second_408 + 2

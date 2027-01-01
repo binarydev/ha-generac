@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic
 from typing import TypeVar
@@ -61,24 +62,38 @@ def _should_throttle_http_status(status_code: int | None) -> bool:
     return status_code is not None and 400 <= status_code < 500 and status_code != 408
 
 
-@dataclass
-class _MaintenanceCacheEntry:
-    """Per-generator throttle and cache state for maintenance schedules."""
+_T = TypeVar("_T")
+_UNSET = object()
 
-    schedule: list[MaintenanceScheduleItem] | None = None
+
+@dataclass
+class _ThrottledCacheEntry(Generic[_T]):
+    """Per-generator throttle and cache state for an auxiliary endpoint."""
+
+    value: _T | None = None
     last_fetch: float | None = None
-    has_last_alert: bool = False
-    last_alert: bool | None = None
+    last_state: object = _UNSET
     transient_retried: bool = False
     generation: int = 0
 
 
-class _MaintenanceScheduleCache:
-    """Throttled per-generator cache for Mobile Link maintenance schedules."""
+class _ThrottledDeviceCache(Generic[_T]):
+    """Throttled per-generator cache with one-shot retry for transient errors.
 
-    def __init__(self, min_interval_seconds: float) -> None:
+    Supports optional state-change triggers, explicit invalidation with a
+    generation counter to ignore stale in-flight fetches, and an optional
+    copy helper for mutable cached values such as lists.
+    """
+
+    def __init__(
+        self,
+        min_interval_seconds: float,
+        *,
+        copy_value: Callable[[_T], _T] | None = None,
+    ) -> None:
         self._min_interval_seconds = min_interval_seconds
-        self._entries: dict[str, _MaintenanceCacheEntry] = {}
+        self._copy_value = copy_value
+        self._entries: dict[str, _ThrottledCacheEntry[_T]] = {}
 
     def prune(self, active_ids: set[str]) -> None:
         """Drop cache state for devices no longer present in the account."""
@@ -87,92 +102,33 @@ class _MaintenanceScheduleCache:
 
     def invalidate(self, device_id: str) -> None:
         """Clear throttling for a generator so the next poll refreshes it."""
-        entry = self._entries.setdefault(device_id, _MaintenanceCacheEntry())
+        entry = self._entries.setdefault(device_id, _ThrottledCacheEntry())
         entry.generation += 1
         entry.last_fetch = None
         entry.transient_retried = False
-
-    def should_fetch(
-        self, device_id: str, current_alert: bool | None, now: float
-    ) -> bool:
-        """Return True when the generator's schedule should be fetched now."""
-        entry = self._entries.get(device_id)
-        if entry is None:
-            return True
-        alert_changed = entry.has_last_alert and entry.last_alert != current_alert
-        interval_elapsed = (
-            entry.last_fetch is None
-            or (now - entry.last_fetch) >= self._min_interval_seconds
-        )
-        return alert_changed or interval_elapsed
 
     def generation(self, device_id: str) -> int:
         """Return the current invalidation generation for a generator."""
         entry = self._entries.get(device_id)
         return entry.generation if entry is not None else 0
 
-    def record_result(
-        self,
-        device_id: str,
-        generation: int,
-        current_alert: bool | None,
-        now: float,
-        schedule: list[MaintenanceScheduleItem] | None,
-        *,
-        should_throttle: bool,
-    ) -> None:
-        """Record a fetch result unless invalidated while the request was in flight."""
-        entry = self._entries.setdefault(device_id, _MaintenanceCacheEntry())
-        if entry.generation != generation:
-            return
-        if should_throttle or entry.transient_retried:
-            entry.transient_retried = False
-            entry.last_fetch = now
-            entry.has_last_alert = True
-            entry.last_alert = current_alert
-        else:
-            entry.transient_retried = True
-        if schedule is not None:
-            entry.schedule = schedule
-
-    def get(self, device_id: str) -> list[MaintenanceScheduleItem] | None:
-        """Return a shallow copy of the cached schedule for a generator, if any."""
+    def should_fetch(
+        self, device_id: str, now: float, *, state: object = _UNSET
+    ) -> bool:
+        """Return True when the generator's cached value should be fetched now."""
         entry = self._entries.get(device_id)
-        if entry is None or entry.schedule is None:
-            return None
-        return list(entry.schedule)
-
-
-_T = TypeVar("_T")
-
-
-@dataclass
-class _ThrottledCacheEntry(Generic[_T]):
-    """Per-generator throttle and cache state for slowly changing metadata."""
-
-    value: _T | None = None
-    last_fetch: float | None = None
-    transient_retried: bool = False
-
-
-class _ThrottledDeviceCache(Generic[_T]):
-    """Throttled per-generator cache with one-shot retry for transient errors."""
-
-    def __init__(self, min_interval_seconds: float) -> None:
-        self._min_interval_seconds = min_interval_seconds
-        self._entries: dict[str, _ThrottledCacheEntry[_T]] = {}
-
-    def prune(self, active_ids: set[str]) -> None:
-        """Drop cache state for devices no longer present in the account."""
-        for stale_id in [key for key in self._entries if key not in active_ids]:
-            del self._entries[stale_id]
-
-    def should_fetch(self, device_id: str, now: float) -> bool:
-        """Return True when the generator's metadata should be fetched now."""
-        entry = self._entries.get(device_id)
-        if entry is None or entry.last_fetch is None:
+        if entry is None:
             return True
-        return (now - entry.last_fetch) >= self._min_interval_seconds
+        state_changed = (
+            state is not _UNSET
+            and entry.last_state is not _UNSET
+            and entry.last_state != state
+        )
+        interval_elapsed = (
+            entry.last_fetch is None
+            or (now - entry.last_fetch) >= self._min_interval_seconds
+        )
+        return state_changed or interval_elapsed
 
     def record_result(
         self,
@@ -181,21 +137,33 @@ class _ThrottledDeviceCache(Generic[_T]):
         value: _T | None,
         *,
         should_throttle: bool,
+        state: object = _UNSET,
+        generation: int | None = None,
     ) -> None:
-        """Record a fetch result and update throttle state."""
+        """Record a fetch result, ignoring stale writes when `generation` mismatches."""
         entry = self._entries.setdefault(device_id, _ThrottledCacheEntry())
+        if generation is not None and entry.generation != generation:
+            return
         if should_throttle or entry.transient_retried:
             entry.transient_retried = False
             entry.last_fetch = now
+            if state is not _UNSET:
+                entry.last_state = state
         else:
             entry.transient_retried = True
         if value is not None:
-            entry.value = value
+            entry.value = (
+                self._copy_value(value) if self._copy_value is not None else value
+            )
 
     def get(self, device_id: str) -> _T | None:
         """Return the cached value for a generator, if any."""
         entry = self._entries.get(device_id)
-        return entry.value if entry is not None else None
+        if entry is None or entry.value is None:
+            return None
+        if self._copy_value is not None:
+            return self._copy_value(entry.value)
+        return entry.value
 
 
 class GeneracApiError(Exception):
@@ -229,12 +197,13 @@ class GeneracApiClient:
     ) -> None:
         self._session = session
         self._auth = auth
-        self._status_history_cache: dict[str, list[StatusHistoryEvent]] = {}
-        self._status_history_last_fetch: dict[str, float] = {}
-        self._status_history_last_state: dict[str, tuple[int | None, str | None]] = {}
-        self._status_history_transient_retried: set[str] = set()
-        self._maintenance_cache = _MaintenanceScheduleCache(
-            MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+        self._status_history_cache: _ThrottledDeviceCache[
+            list[StatusHistoryEvent]
+        ] = _ThrottledDeviceCache(STATUS_HISTORY_MIN_INTERVAL_SECONDS, copy_value=list)
+        self._maintenance_cache: _ThrottledDeviceCache[
+            list[MaintenanceScheduleItem]
+        ] = _ThrottledDeviceCache(
+            MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS, copy_value=list
         )
         self._specifications_cache: _ThrottledDeviceCache[
             ApparatusInfo
@@ -265,17 +234,7 @@ class GeneracApiClient:
         `STATUS_HISTORY_MIN_INTERVAL_SECONDS` so fast active/boost polling does
         not hammer the history endpoint.
         """
-        active_ids = set(data)
-        for stale_id in list(self._status_history_cache):
-            if stale_id not in active_ids:
-                self._status_history_cache.pop(stale_id, None)
-        for stale_id in list(self._status_history_last_fetch):
-            if stale_id not in active_ids:
-                self._status_history_last_fetch.pop(stale_id, None)
-        for stale_id in list(self._status_history_last_state):
-            if stale_id not in active_ids:
-                self._status_history_last_state.pop(stale_id, None)
-        self._status_history_transient_retried.intersection_update(active_ids)
+        self._status_history_cache.prune(set(data))
 
         now = time.monotonic()
         for device_id, item in data.items():
@@ -288,36 +247,24 @@ class GeneracApiClient:
                 item.apparatusDetail.apparatusStatus,
                 item.apparatusDetail.eCodeLabel,
             )
-            last_fetch = self._status_history_last_fetch.get(device_id)
-            state_changed = (
-                device_id in self._status_history_last_state
-                and self._status_history_last_state[device_id] != current_state
-            )
-            interval_elapsed = (
-                last_fetch is None
-                or (now - last_fetch) >= STATUS_HISTORY_MIN_INTERVAL_SECONDS
-            )
-
-            if state_changed or interval_elapsed:
+            if self._status_history_cache.should_fetch(
+                device_id, now, state=current_state
+            ):
                 events, should_throttle = await self._get_status_history_result(
                     item.apparatus.apparatusId,
                     allow_refresh=False,
                 )
-                if should_throttle:
-                    self._status_history_transient_retried.discard(device_id)
-                    self._status_history_last_fetch[device_id] = now
-                    self._status_history_last_state[device_id] = current_state
-                elif device_id in self._status_history_transient_retried:
-                    self._status_history_transient_retried.discard(device_id)
-                    self._status_history_last_fetch[device_id] = now
-                    self._status_history_last_state[device_id] = current_state
-                else:
-                    self._status_history_transient_retried.add(device_id)
-                if events is not None:
-                    self._status_history_cache[device_id] = events
+                self._status_history_cache.record_result(
+                    device_id,
+                    now,
+                    events,
+                    should_throttle=should_throttle,
+                    state=current_state,
+                )
 
-            if device_id in self._status_history_cache:
-                item.statusHistory = list(self._status_history_cache[device_id])
+            cached = self._status_history_cache.get(device_id)
+            if cached is not None:
+                item.statusHistory = cached
 
     async def _async_attach_maintenance_details(self, data: dict[str, Item]) -> None:
         """Fetch and attach throttled maintenance schedules for generators.
@@ -336,7 +283,9 @@ class GeneracApiClient:
                 continue
 
             current_alert = item.apparatusDetail.hasMaintenanceAlert
-            if self._maintenance_cache.should_fetch(device_id, current_alert, now):
+            if self._maintenance_cache.should_fetch(
+                device_id, now, state=current_alert
+            ):
                 gen = self._maintenance_cache.generation(device_id)
                 schedule, should_throttle = await self._get_maintenance_details_result(
                     item.apparatus.apparatusId,
@@ -344,11 +293,11 @@ class GeneracApiClient:
                 )
                 self._maintenance_cache.record_result(
                     device_id,
-                    gen,
-                    current_alert,
                     now,
                     schedule,
                     should_throttle=should_throttle,
+                    state=current_alert,
+                    generation=gen,
                 )
 
             cached = self._maintenance_cache.get(device_id)
