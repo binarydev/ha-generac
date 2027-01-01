@@ -131,26 +131,38 @@ class SignInConfig:
 
 @dataclass
 class ApparatusProperty:
-    name: Optional[str]
-    value: Optional[str]
-    type: Optional[str]
+    name: Optional[str] = None
+    value: Optional[str | int | float | dict | list] = None
+    type: Optional[int | str] = None
 
 
 @dataclass
 class ApparatusAttribute:
-    name: Optional[str]
-    value: Optional[str]
-    type: Optional[int]
+    name: Optional[str] = None
+    value: Optional[str | int | float | dict | list] = None
+    type: Optional[int | str] = None
 
 
 @dataclass
 class ApparatusInfo:
-    apparatusId: Optional[int]
-    apparatusName: Optional[str]
-    productType: Optional[str]
-    description: Optional[str]
-    properties: Optional[list[ApparatusProperty]]
-    attributes: Optional[list[ApparatusAttribute]]
+    apparatusId: Optional[int] = None
+    apparatusName: Optional[str] = None
+    productType: Optional[str] = None
+    description: Optional[str] = None
+    properties: Optional[list[ApparatusProperty]] = None
+    attributes: Optional[list[ApparatusAttribute]] = None
+
+
+@dataclass
+class ApparatusWarranty:
+    """Warranty details returned by `/Apparatus/{apparatusId}/warranty`."""
+
+    number: Optional[str | int] = None
+    description: Optional[str] = None
+    startDate: Optional[str] = None
+    expirationDate: Optional[str] = None
+    duration: Optional[str] = None
+    lastUpdated: Optional[str] = None
 
 
 @dataclass
@@ -302,3 +314,5 @@ class Item:
     empty: bool = False
     statusHistory: Optional[list[StatusHistoryEvent]] = None
     maintenanceSchedule: Optional[list[MaintenanceScheduleItem]] = None
+    specifications: Optional[ApparatusInfo] = None
+    warranty: Optional[ApparatusWarranty] = None

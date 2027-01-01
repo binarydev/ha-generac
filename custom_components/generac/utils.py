@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
 
 from .models import ApparatusDetail
+from .models import ApparatusInfo
 from .models import ApparatusStatus
 from .models import Item
 
@@ -160,3 +162,62 @@ def get_active_error_code(detail: ApparatusDetail | None) -> str | None:
     ):
         return None
     return stripped
+
+
+_MAC_COLON_RE = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+_MAC_HYPHEN_RE = re.compile(r"^(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}$")
+_MAC_DOTTED_RE = re.compile(r"^(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}$")
+_MAC_COMPACT_RE = re.compile(r"^[0-9a-fA-F]{12}$")
+_MAC_NAME_TOKENS = frozenset({"mac", "macaddress", "macaddr"})
+_NON_DEVICE_MAC_TOKENS = frozenset({"gateway", "router", "ap", "bssid"})
+
+
+def property_name_tokens(name: str) -> set[str]:
+    """Split a property name on separators and camelCase boundaries into lowercase tokens."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return {tok for tok in re.split(r"[^a-zA-Z0-9]+", spaced.lower()) if tok}
+
+
+def is_formatted_mac_address(value: str) -> bool:
+    """Return True if value looks like a separated MAC address (colon, hyphen, or dotted)."""
+    cleaned = value.strip()
+    return bool(
+        _MAC_COLON_RE.match(cleaned)
+        or _MAC_HYPHEN_RE.match(cleaned)
+        or _MAC_DOTTED_RE.match(cleaned)
+    )
+
+
+def normalize_mac_address(raw: Any) -> str | None:
+    """Validate and normalize a 48-bit unicast MAC address, rejecting zero/multicast values."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not (
+        _MAC_COLON_RE.match(cleaned)
+        or _MAC_HYPHEN_RE.match(cleaned)
+        or _MAC_DOTTED_RE.match(cleaned)
+        or _MAC_COMPACT_RE.match(cleaned)
+    ):
+        return None
+    hex_digits = re.sub(r"[:.-]", "", cleaned).lower()
+    if hex_digits == "000000000000" or (int(hex_digits[:2], 16) & 1) != 0:
+        return None
+    return ":".join(hex_digits[i : i + 2] for i in range(0, 12, 2))
+
+
+def extract_specifications_mac(specs: ApparatusInfo | None) -> str | None:
+    """Return a validated, normalized unicast MAC address from specifications, or None."""
+    if specs is None or not specs.properties:
+        return None
+    for prop in specs.properties:
+        if not isinstance(prop.name, str):
+            continue
+        tokens = property_name_tokens(prop.name)
+        if not (tokens & _MAC_NAME_TOKENS) or (tokens & _NON_DEVICE_MAC_TOKENS):
+            continue
+        mac = normalize_mac_address(prop.value)
+        if mac is not None:
+            return mac
+    return None

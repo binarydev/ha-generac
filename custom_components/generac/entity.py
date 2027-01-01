@@ -4,6 +4,7 @@ from typing import ClassVar
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import callback
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -14,6 +15,7 @@ from .coordinator import GeneracDataUpdateCoordinator
 from .models import Apparatus
 from .models import ApparatusDetail
 from .models import Item
+from .utils import extract_specifications_mac
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -60,12 +62,16 @@ class GeneracEntity(CoordinatorEntity[GeneracDataUpdateCoordinator]):
 
     @property
     def device_info(self):
-        return DeviceInfo(
+        info = DeviceInfo(
             identifiers={(DOMAIN, self.device_id)},
             name=self.aparatus.name,
             model=self.aparatus.modelNumber,
             manufacturer="Generac",
         )
+        mac = extract_specifications_mac(self.item.specifications)
+        if mac is not None:
+            info["connections"] = {(CONNECTION_NETWORK_MAC, mac)}
+        return info
 
     @property
     def extra_state_attributes(self):

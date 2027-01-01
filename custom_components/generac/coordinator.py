@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -34,6 +35,7 @@ from .models import Item
 from .readiness import get_run_time
 from .readiness import ReadinessTracker
 from .utils import entry_options
+from .utils import extract_specifications_mac
 from .utils import safe_int_option
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
@@ -245,6 +247,38 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         self._apply_polling_interval("boost")
         await self.async_request_refresh()
 
+    def _async_sync_device_mac_connections(self, items: dict[str, Item]) -> None:
+        """Attach validated specification MAC addresses to existing HA devices."""
+        dev_reg = dr.async_get(self.hass)
+        devices_by_id = {
+            ident[1]: device
+            for device in dr.async_entries_for_config_entry(
+                dev_reg, self._config_entry.entry_id
+            )
+            for ident in device.identifiers
+            if ident[0] == DOMAIN
+        }
+        for device_id, item in items.items():
+            if not isinstance(item, Item):
+                continue
+            mac = extract_specifications_mac(item.specifications)
+            if mac is None:
+                continue
+            device = devices_by_id.get(device_id)
+            connection = (dr.CONNECTION_NETWORK_MAC, mac)
+            if device is not None and connection not in device.connections:
+                try:
+                    dev_reg.async_update_device(
+                        device.id,
+                        new_connections=device.connections | {connection},
+                    )
+                except (HomeAssistantError, ValueError) as ex:
+                    _LOGGER.warning(
+                        "Skipping MAC connection update for generator %s: %s",
+                        device_id,
+                        ex,
+                    )
+
     async def _async_update_data(self):
         """Update data via library."""
         try:
@@ -270,6 +304,7 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
                 return items
             if isinstance(items, dict):
                 await self.readiness.async_update_from_items(items)
+                self._async_sync_device_mac_connections(items)
             async_update_token_expiry_issue(self.hass, self._config_entry)
             async_update_device_health_issues(
                 self.hass, self._config_entry, items, self.readiness

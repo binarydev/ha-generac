@@ -3,7 +3,11 @@ from unittest.mock import MagicMock
 
 from custom_components.generac.diagnostics import async_get_config_entry_diagnostics
 from custom_components.generac.models import Apparatus
+from custom_components.generac.models import ApparatusAttribute
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusInfo
+from custom_components.generac.models import ApparatusProperty
+from custom_components.generac.models import ApparatusWarranty
 from custom_components.generac.models import Item
 
 
@@ -210,3 +214,99 @@ async def test_diagnostics_redacts_wifi_name_property_and_preserves_others(hass)
     ]
     assert "SecretHomeWiFi" not in str(diagnostics)
     assert "SecretHomeWiFiStr" not in str(diagnostics)
+
+
+async def test_diagnostics_redacts_specifications_mac_and_serial_preserves_warranty(
+    hass,
+):
+    """MAC addresses and serial numbers in specifications are redacted; rated output and warranty stay visible."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "12345": Item(
+            apparatus=Apparatus(apparatusId=12345, serialNumber="SN-123"),
+            apparatusDetail=ApparatusDetail(apparatusId=12345),
+            specifications=ApparatusInfo(
+                apparatusId=12345,
+                productType="Air-Cooled",
+                description="16KW GUARDIAN-NO T/SW AL",
+                properties=[
+                    ApparatusProperty(
+                        name="MAC Address", value="AA:BB:CC:DD:EE:FF", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="mac_address", value="112233445566", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="wifi_mac", value="665544332211", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="Wi-Fi BSSID", value="aabbccddeeff", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="serial_number", value="3009876543", type="General"
+                    ),
+                    ApparatusProperty(
+                        name="serialNumber", value="3009876544", type="General"
+                    ),
+                    ApparatusProperty(
+                        name="deviceSsid", value="MyGenSSID", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="IMEI", value="356938035643809", type="Device"
+                    ),
+                    ApparatusProperty(
+                        name="Model Number", value="G0070360", type="General"
+                    ),
+                ],
+                attributes=[
+                    ApparatusAttribute(name="Rated Output", value="16 kW", type=1)
+                ],
+            ),
+            warranty=ApparatusWarranty(
+                number="11",
+                description="5 Year Limited",
+                startDate="2021-02-26T00:00:00",
+                expirationDate="2026-02-25T00:00:00",
+                duration="5 Years",
+            ),
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "test_entry_id"
+    hass.data = {"generac": {"test_entry_id": coordinator}}
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    specs = diagnostics["data"]["device_0"]["specifications"]
+    assert specs["apparatusId"] == "REDACTED"
+    assert specs["productType"] == "Air-Cooled"
+    assert specs["description"] == "16KW GUARDIAN-NO T/SW AL"
+    assert specs["properties"] == [
+        {"name": "MAC Address", "value": "REDACTED_MAC", "type": "Device"},
+        {"name": "mac_address", "value": "REDACTED", "type": "Device"},
+        {"name": "wifi_mac", "value": "REDACTED", "type": "Device"},
+        {"name": "Wi-Fi BSSID", "value": "REDACTED", "type": "Device"},
+        {"name": "serial_number", "value": "REDACTED", "type": "General"},
+        {"name": "serialNumber", "value": "REDACTED", "type": "General"},
+        {"name": "deviceSsid", "value": "REDACTED", "type": "Device"},
+        {"name": "IMEI", "value": "REDACTED", "type": "Device"},
+        {"name": "Model Number", "value": "G0070360", "type": "General"},
+    ]
+    assert specs["attributes"] == [
+        {"name": "Rated Output", "value": "16 kW", "type": 1}
+    ]
+    warranty = diagnostics["data"]["device_0"]["warranty"]
+    assert warranty["expirationDate"] == "2026-02-25T00:00:00"
+    assert warranty["duration"] == "5 Years"
+    for secret in (
+        "AA:BB:CC:DD:EE:FF",
+        "112233445566",
+        "665544332211",
+        "aabbccddeeff",
+        "3009876543",
+        "3009876544",
+        "MyGenSSID",
+        "356938035643809",
+        "SN-123",
+    ):
+        assert secret not in str(diagnostics)

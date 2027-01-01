@@ -4,7 +4,10 @@ from unittest.mock import MagicMock
 from custom_components.generac.entity import GeneracEntity
 from custom_components.generac.models import Apparatus
 from custom_components.generac.models import ApparatusDetail
+from custom_components.generac.models import ApparatusInfo
+from custom_components.generac.models import ApparatusProperty
 from custom_components.generac.models import Item
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC
 
 
 def get_mock_item() -> Item:
@@ -100,3 +103,28 @@ async def test_entity_update_tolerates_missing_coordinator_data(hass):
     entity._handle_coordinator_update()
     assert entity.item is _EMPTY_ITEM
     assert entity.available is False
+
+
+async def test_entity_device_info_includes_validated_mac_connection():
+    """Valid non-zero MAC addresses from specifications populate DeviceInfo.connections."""
+    item = get_mock_item()
+    item.specifications = ApparatusInfo(
+        properties=[
+            ApparatusProperty(name="MAC Address", value="AA-BB-CC-DD-EE-FF"),
+        ]
+    )
+    entity = GeneracEntity(MagicMock(), MagicMock(), "12345", item)
+    assert entity.device_info["connections"] == {
+        (CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")
+    }
+
+
+async def test_entity_device_info_skips_placeholder_mac_connection():
+    """All-zero or invalid MAC addresses are omitted from DeviceInfo.connections."""
+    for bad_mac in ("00:00:00:00:00:00", "FF:FF:FF:FF:FF:FF", "not-a-mac"):
+        item = get_mock_item()
+        item.specifications = ApparatusInfo(
+            properties=[ApparatusProperty(name="MAC Address", value=bad_mac)]
+        )
+        entity = GeneracEntity(MagicMock(), MagicMock(), "12345", item)
+        assert "connections" not in entity.device_info

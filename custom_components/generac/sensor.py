@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.const import PERCENTAGE
 from homeassistant.const import UnitOfElectricPotential
+from homeassistant.const import UnitOfPower
 from homeassistant.const import UnitOfTemperature
 from homeassistant.const import UnitOfTime
 from homeassistant.const import UnitOfVolume
@@ -26,6 +27,7 @@ from .const import DOMAIN
 from .coordinator import GeneracDataUpdateCoordinator
 from .entity import GeneracEntity
 from .models import ApparatusDetailsPropertyType
+from .models import ApparatusInfo
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
 from .models import GeneratorFuelType
@@ -149,6 +151,8 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             HoursUntilServiceSensor,
             NextMaintenanceDateSensor,
             LastEventSensor,
+            RatedPowerSensor,
+            WarrantyExpirationSensor,
         ]
         if _generator_fuel_level(item) is not None:
             lst.append(FuelLevelSensor)
@@ -1080,9 +1084,12 @@ def _parse_schedule_date(raw_date: str | None) -> date | None:
     if cleaned[-1] in ("Z", "z"):
         cleaned = cleaned[:-1] + "+00:00"
     try:
-        return datetime.fromisoformat(cleaned).date()
+        parsed = datetime.fromisoformat(cleaned).date()
     except ValueError:
         return None
+    if parsed.year <= 1:
+        return None
+    return parsed
 
 
 def _parse_schedule_hours(raw_hours: object) -> int | float | None:
@@ -1197,4 +1204,176 @@ class NextMaintenanceDateSensor(GeneracEntity, SensorEntity):
             attrs[f"{key}_hours"] = entry["hours"]
 
         attrs["schedule"] = normalized
+        return attrs
+
+
+_RATED_POWER_PRIMARY_NAME_RE = re.compile(
+    r"\b(?:rated\s+(?:power|output|kw|kva|wattage|capacity)|power\s+output|"
+    r"generator\s+output|output\s+power|wattage|kw|kva)\b",
+    re.IGNORECASE,
+)
+_RATED_POWER_SECONDARY_NAME_RE = re.compile(
+    r"\b(?:rated|power|output|rating)\b", re.IGNORECASE
+)
+_EXCLUDED_POWER_NAME_RE = re.compile(
+    r"\b(?:charger|heater|battery|starter|aux|auxiliary|block|fan|fuel)\b",
+    re.IGNORECASE,
+)
+_RATED_POWER_KW_NAME_RE = re.compile(r"\bkw\b", re.IGNORECASE)
+_STRICT_NUMBER_PATTERN = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_POWER_VALUE_RE = re.compile(
+    rf"^\s*({_STRICT_NUMBER_PATTERN})\s*(kw|w)\s*$", re.IGNORECASE
+)
+_STRICT_PLAIN_NUMBER_RE = re.compile(rf"^\s*({_STRICT_NUMBER_PATTERN})\s*$")
+
+
+def _rated_power_name_rank(name: object) -> int | None:
+    """Return priority rank (0=primary, 1=secondary) for rated-power attribute names."""
+    if not isinstance(name, str) or _EXCLUDED_POWER_NAME_RE.search(name):
+        return None
+    if _RATED_POWER_PRIMARY_NAME_RE.search(name):
+        return 0
+    if _RATED_POWER_SECONDARY_NAME_RE.search(name):
+        return 1
+    return None
+
+
+def _parse_rated_power_kw(
+    specs: ApparatusInfo | None,
+) -> tuple[float | None, str | None]:
+    """Parse rated output in kW from specifications attributes.
+
+    Returns `(kw_value, raw_output_text)`. Values in kVA, ranges, or other
+    non-kW formats return `(None, raw_output_text)` so `SensorDeviceClass.POWER`
+    sensors never emit a non-numeric or mislabeled value.
+    """
+    if specs is None or not specs.attributes:
+        return None, None
+
+    candidates: list[tuple[int, object]] = []
+    for attr in specs.attributes:
+        rank = _rated_power_name_rank(attr.name)
+        if rank is not None:
+            candidates.append((rank, attr))
+    candidates.sort(key=lambda item: item[0])
+
+    fallback_raw: str | None = None
+    fallback_rank: int | None = None
+    for rank, attr in candidates:
+        # Once a higher-priority rated-power attribute matched with a non-kW
+        # format (e.g. "20 kVA"), do not let lower-priority attributes override it.
+        if fallback_rank is not None and rank > fallback_rank:
+            break
+        raw_val = attr.value
+        if raw_val is None or isinstance(raw_val, (bool, dict, list)):
+            continue
+        is_kw_named = bool(_RATED_POWER_KW_NAME_RE.search(attr.name))
+        if isinstance(raw_val, (int, float)):
+            if is_kw_named:
+                val = float(raw_val)
+                if math.isfinite(val) and val > 0:
+                    return val, str(raw_val)
+            continue
+
+        raw_str = str(raw_val).strip()
+        if not raw_str:
+            continue
+        bounded_raw = raw_str[:_MAX_PROPERTY_TEXT_LENGTH]
+
+        match = _POWER_VALUE_RE.match(raw_str)
+        if match is not None:
+            num = _safe_float(match.group(1).replace(",", ""), "rated_power")
+            if num is not None and num > 0:
+                unit = match.group(2).lower()
+                kw = num if unit == "kw" else round(num / 1000.0, 3)
+                if kw > 0:
+                    return kw, bounded_raw
+
+        if is_kw_named and _STRICT_PLAIN_NUMBER_RE.match(raw_str):
+            num = _safe_float(raw_str.replace(",", ""), "rated_power")
+            if num is not None and num > 0:
+                return num, bounded_raw
+
+        if fallback_raw is None:
+            fallback_raw = bounded_raw
+            fallback_rank = rank
+
+    return None, fallback_raw
+
+
+class RatedPowerSensor(GeneracEntity, SensorEntity):
+    """Generator rated power output from Mobile Link specifications."""
+
+    entity_key = "rated_power"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.KILO_WATT
+    _attr_icon = "mdi:flash"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the generator's rated output in kilowatts."""
+        kw, _ = _parse_rated_power_kw(self.item.specifications)
+        return kw
+
+    @property
+    def extra_state_attributes(self):
+        """Include specification metadata alongside rated output."""
+        attrs = dict(super().extra_state_attributes)
+        specs = self.item.specifications
+        if specs is None:
+            return attrs
+        _, raw_output = _parse_rated_power_kw(specs)
+        if raw_output is not None:
+            attrs["rated_output"] = raw_output
+        if isinstance(specs.productType, str) and specs.productType.strip():
+            attrs["product_type"] = specs.productType.strip()[
+                :_MAX_PROPERTY_TEXT_LENGTH
+            ]
+        if isinstance(specs.description, str) and specs.description.strip():
+            attrs["description"] = specs.description.strip()[:_MAX_PROPERTY_TEXT_LENGTH]
+        return attrs
+
+
+class WarrantyExpirationSensor(GeneracEntity, SensorEntity):
+    """Generator warranty expiration date from Mobile Link."""
+
+    entity_key = "warranty_expiration"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_device_class = SensorDeviceClass.DATE
+    _attr_icon = "mdi:shield-check-outline"
+
+    @property
+    def native_value(self) -> date | None:
+        """Return the warranty expiration date."""
+        warranty = self.item.warranty
+        if warranty is None:
+            return None
+        return _parse_schedule_date(warranty.expirationDate)
+
+    @property
+    def extra_state_attributes(self):
+        """Include warranty description, start date, and duration."""
+        attrs = dict(super().extra_state_attributes)
+        warranty = self.item.warranty
+        if warranty is None:
+            return attrs
+        description = (
+            warranty.description.strip()[:_MAX_PROPERTY_TEXT_LENGTH]
+            if isinstance(warranty.description, str) and warranty.description.strip()
+            else None
+        )
+        start_date = _parse_schedule_date(warranty.startDate)
+        duration = (
+            warranty.duration.strip()[:_MAX_PROPERTY_TEXT_LENGTH]
+            if isinstance(warranty.duration, str) and warranty.duration.strip()
+            else None
+        )
+        attrs["description"] = description
+        attrs["start_date"] = start_date.isoformat() if start_date is not None else None
+        attrs["duration"] = duration
         return attrs

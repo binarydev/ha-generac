@@ -13,6 +13,8 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from typing import Generic
+from typing import TypeVar
 
 import aiohttp
 from dacite import from_dict
@@ -25,9 +27,15 @@ from .const import ALLOWED_DEVICES
 from .const import API_BASE
 from .const import DEVICE_TYPE_GENERATOR
 from .const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
+from .const import SPECIFICATIONS_MIN_INTERVAL_SECONDS
 from .const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
+from .const import WARRANTY_MIN_INTERVAL_SECONDS
 from .models import Apparatus
+from .models import ApparatusAttribute
 from .models import ApparatusDetail
+from .models import ApparatusInfo
+from .models import ApparatusProperty
+from .models import ApparatusWarranty
 from .models import Item
 from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
@@ -135,6 +143,61 @@ class _MaintenanceScheduleCache:
         return list(entry.schedule)
 
 
+_T = TypeVar("_T")
+
+
+@dataclass
+class _ThrottledCacheEntry(Generic[_T]):
+    """Per-generator throttle and cache state for slowly changing metadata."""
+
+    value: _T | None = None
+    last_fetch: float | None = None
+    transient_retried: bool = False
+
+
+class _ThrottledDeviceCache(Generic[_T]):
+    """Throttled per-generator cache with one-shot retry for transient errors."""
+
+    def __init__(self, min_interval_seconds: float) -> None:
+        self._min_interval_seconds = min_interval_seconds
+        self._entries: dict[str, _ThrottledCacheEntry[_T]] = {}
+
+    def prune(self, active_ids: set[str]) -> None:
+        """Drop cache state for devices no longer present in the account."""
+        for stale_id in [key for key in self._entries if key not in active_ids]:
+            del self._entries[stale_id]
+
+    def should_fetch(self, device_id: str, now: float) -> bool:
+        """Return True when the generator's metadata should be fetched now."""
+        entry = self._entries.get(device_id)
+        if entry is None or entry.last_fetch is None:
+            return True
+        return (now - entry.last_fetch) >= self._min_interval_seconds
+
+    def record_result(
+        self,
+        device_id: str,
+        now: float,
+        value: _T | None,
+        *,
+        should_throttle: bool,
+    ) -> None:
+        """Record a fetch result and update throttle state."""
+        entry = self._entries.setdefault(device_id, _ThrottledCacheEntry())
+        if should_throttle or entry.transient_retried:
+            entry.transient_retried = False
+            entry.last_fetch = now
+        else:
+            entry.transient_retried = True
+        if value is not None:
+            entry.value = value
+
+    def get(self, device_id: str) -> _T | None:
+        """Return the cached value for a generator, if any."""
+        entry = self._entries.get(device_id)
+        return entry.value if entry is not None else None
+
+
 class GeneracApiError(Exception):
     """Raised when a Generac Mobile Link API request fails."""
 
@@ -173,6 +236,12 @@ class GeneracApiClient:
         self._maintenance_cache = _MaintenanceScheduleCache(
             MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
         )
+        self._specifications_cache: _ThrottledDeviceCache[
+            ApparatusInfo
+        ] = _ThrottledDeviceCache(SPECIFICATIONS_MIN_INTERVAL_SECONDS)
+        self._warranty_cache: _ThrottledDeviceCache[
+            ApparatusWarranty
+        ] = _ThrottledDeviceCache(WARRANTY_MIN_INTERVAL_SECONDS)
 
     def invalidate_maintenance_details(self, device_id: str) -> None:
         """Clear the maintenance details throttle for a generator so the next poll refreshes it."""
@@ -184,6 +253,8 @@ class GeneracApiClient:
         if isinstance(data, dict):
             await self._async_attach_status_history(data)
             await self._async_attach_maintenance_details(data)
+            await self._async_attach_specifications(data)
+            await self._async_attach_warranty(data)
         return data
 
     async def _async_attach_status_history(self, data: dict[str, Item]) -> None:
@@ -283,6 +354,60 @@ class GeneracApiClient:
             cached = self._maintenance_cache.get(device_id)
             if cached is not None:
                 item.maintenanceSchedule = cached
+
+    async def _async_attach_specifications(self, data: dict[str, Item]) -> None:
+        """Fetch and attach throttled technical specifications for generators."""
+        self._specifications_cache.prune(set(data))
+
+        now = time.monotonic()
+        for device_id, item in data.items():
+            if item.apparatus.type != DEVICE_TYPE_GENERATOR:
+                continue
+            if item.apparatus.apparatusId is None:
+                continue
+
+            if self._specifications_cache.should_fetch(device_id, now):
+                specs, should_throttle = await self._get_specifications_result(
+                    item.apparatus.apparatusId,
+                    allow_refresh=False,
+                )
+                self._specifications_cache.record_result(
+                    device_id,
+                    now,
+                    specs,
+                    should_throttle=should_throttle,
+                )
+
+            cached = self._specifications_cache.get(device_id)
+            if cached is not None:
+                item.specifications = cached
+
+    async def _async_attach_warranty(self, data: dict[str, Item]) -> None:
+        """Fetch and attach throttled warranty details for generators."""
+        self._warranty_cache.prune(set(data))
+
+        now = time.monotonic()
+        for device_id, item in data.items():
+            if item.apparatus.type != DEVICE_TYPE_GENERATOR:
+                continue
+            if item.apparatus.apparatusId is None:
+                continue
+
+            if self._warranty_cache.should_fetch(device_id, now):
+                warranty, should_throttle = await self._get_warranty_result(
+                    item.apparatus.apparatusId,
+                    allow_refresh=False,
+                )
+                self._warranty_cache.record_result(
+                    device_id,
+                    now,
+                    warranty,
+                    should_throttle=should_throttle,
+                )
+
+            cached = self._warranty_cache.get(device_id)
+            if cached is not None:
+                item.warranty = cached
 
     async def get_device_data(self) -> dict[str, Item] | None:
         apparatuses = await self.get_endpoint("/Apparatus/list")
@@ -514,6 +639,156 @@ class GeneracApiClient:
                     ex,
                 )
         return schedule, True
+
+    async def get_specifications(self, apparatus_id: int) -> ApparatusInfo | None:
+        """Fetch technical specifications for a generator.
+
+        Returns `None` when the endpoint returns HTTP 204, an unsupported/non-200
+        status, a transient error, or a malformed payload so unsupported
+        controllers do not break normal device polling.
+        """
+        specs, _ = await self._get_specifications_result(apparatus_id)
+        return specs
+
+    async def _get_specifications_result(
+        self,
+        apparatus_id: int,
+        *,
+        allow_refresh: bool = True,
+    ) -> tuple[ApparatusInfo | None, bool]:
+        """Fetch specifications and return `(specifications, should_throttle)`."""
+        endpoint = f"/Apparatus/specifications/{apparatus_id}"
+        try:
+            payload = await self.get_endpoint(endpoint, allow_refresh=allow_refresh)
+        except SessionExpiredException as ex:
+            _LOGGER.warning(
+                "Specifications unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, _should_throttle_http_status(ex.status_code)
+        except (OSError, RuntimeError) as ex:
+            _LOGGER.warning(
+                "Specifications unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, False
+
+        if payload is None:
+            return None, True
+        if not isinstance(payload, dict):
+            _LOGGER.warning(
+                "Unexpected specifications payload for generator %s: %s",
+                apparatus_id,
+                type(payload).__name__,
+            )
+            return None, True
+
+        raw_props = payload.get("properties")
+        properties: list[ApparatusProperty] | None = None
+        if isinstance(raw_props, list):
+            properties = []
+            for raw_prop in raw_props:
+                if not isinstance(raw_prop, dict):
+                    continue
+                try:
+                    properties.append(from_dict(ApparatusProperty, raw_prop))
+                except Exception as ex:
+                    _LOGGER.warning(
+                        "Skipping malformed specifications property for generator %s: %s",
+                        apparatus_id,
+                        ex,
+                    )
+
+        raw_attrs = payload.get("attributes")
+        attributes: list[ApparatusAttribute] | None = None
+        if isinstance(raw_attrs, list):
+            attributes = []
+            for raw_attr in raw_attrs:
+                if not isinstance(raw_attr, dict):
+                    continue
+                try:
+                    attributes.append(from_dict(ApparatusAttribute, raw_attr))
+                except Exception as ex:
+                    _LOGGER.warning(
+                        "Skipping malformed specifications attribute for generator %s: %s",
+                        apparatus_id,
+                        ex,
+                    )
+
+        sanitized = {
+            key: payload.get(key)
+            for key in ("apparatusId", "apparatusName", "productType", "description")
+            if key in payload
+        }
+        try:
+            specs = from_dict(ApparatusInfo, sanitized)
+        except Exception as ex:
+            _LOGGER.warning(
+                "Malformed specifications payload for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, True
+        specs.properties = properties
+        specs.attributes = attributes
+        return specs, True
+
+    async def get_warranty(self, apparatus_id: int) -> ApparatusWarranty | None:
+        """Fetch warranty details for a generator.
+
+        Returns `None` when the endpoint returns HTTP 204, an unsupported/non-200
+        status, a transient error, or a malformed payload so unsupported or
+        unregistered units do not break normal device polling.
+        """
+        warranty, _ = await self._get_warranty_result(apparatus_id)
+        return warranty
+
+    async def _get_warranty_result(
+        self,
+        apparatus_id: int,
+        *,
+        allow_refresh: bool = True,
+    ) -> tuple[ApparatusWarranty | None, bool]:
+        """Fetch warranty details and return `(warranty, should_throttle)`."""
+        endpoint = f"/Apparatus/{apparatus_id}/warranty"
+        try:
+            payload = await self.get_endpoint(endpoint, allow_refresh=allow_refresh)
+        except SessionExpiredException as ex:
+            _LOGGER.warning(
+                "Warranty details unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, _should_throttle_http_status(ex.status_code)
+        except (OSError, RuntimeError) as ex:
+            _LOGGER.warning(
+                "Warranty details unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, False
+
+        if payload is None:
+            return None, True
+        if not isinstance(payload, dict):
+            _LOGGER.warning(
+                "Unexpected warranty payload for generator %s: %s",
+                apparatus_id,
+                type(payload).__name__,
+            )
+            return None, True
+
+        try:
+            return from_dict(ApparatusWarranty, payload), True
+        except Exception as ex:
+            _LOGGER.warning(
+                "Malformed warranty payload for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, True
 
     async def clear_maintenance_alert(self, apparatus_id: int) -> None:
         """Clear the active cloud maintenance alert for a generator."""
