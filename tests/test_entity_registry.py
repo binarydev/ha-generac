@@ -776,8 +776,10 @@ async def test_specifications_mac_updates_device_registry_on_later_poll(
         }
 
 
-async def test_specifications_mac_collision_does_not_fail_poll(hass: HomeAssistant):
-    """If another device in the entry already owns the MAC, later poll logs a warning and stays online."""
+async def test_specifications_mac_collision_does_not_fail_poll(
+    hass: HomeAssistant, caplog
+):
+    """If another device in the entry already owns the MAC, warn once and stay online."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         entry_id=ENTRY_ID,
@@ -806,17 +808,30 @@ async def test_specifications_mac_collision_does_not_fail_poll(hass: HomeAssista
 
     with patch(
         "custom_components.generac.api.GeneracApiClient.async_get_data",
-        side_effect=[{GENERATOR_ID: gen_initial}, {GENERATOR_ID: gen_later}],
+        side_effect=[
+            {GENERATOR_ID: gen_initial},
+            {GENERATOR_ID: gen_later},
+            {GENERATOR_ID: gen_later},
+        ],
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
         coordinator = hass.data[DOMAIN][entry.entry_id]
+        caplog.clear()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
         assert coordinator.last_update_success is True
         assert coordinator.is_online is True
+        collision_warnings = [
+            rec
+            for rec in caplog.records
+            if "Skipping MAC connection update" in rec.message
+        ]
+        assert len(collision_warnings) == 1
         gen_device = next(
             d
             for d in dr.async_entries_for_config_entry(dev_reg, ENTRY_ID)

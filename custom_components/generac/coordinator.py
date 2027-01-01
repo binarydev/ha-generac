@@ -106,6 +106,7 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
         self._cooldown_until: float = 0.0
         self._boost_until: float = 0.0
         self._fleet_active: bool = False
+        self._warned_mac_collisions: set[tuple[str, str]] = set()
         super().__init__(
             hass,
             _LOGGER,
@@ -249,6 +250,9 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
 
     def _async_sync_device_mac_connections(self, items: dict[str, Item]) -> None:
         """Attach validated specification MAC addresses to existing HA devices."""
+        self._warned_mac_collisions = {
+            pair for pair in self._warned_mac_collisions if pair[0] in items
+        }
         dev_reg = dr.async_get(self.hass)
         devices_by_id = {
             ident[1]: device
@@ -267,12 +271,16 @@ class GeneracDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Item]]):
             device = devices_by_id.get(device_id)
             connection = (dr.CONNECTION_NETWORK_MAC, mac)
             if device is not None and connection not in device.connections:
+                collision_key = (device_id, mac)
+                if collision_key in self._warned_mac_collisions:
+                    continue
                 try:
                     dev_reg.async_update_device(
                         device.id,
                         new_connections=device.connections | {connection},
                     )
                 except (HomeAssistantError, ValueError) as ex:
+                    self._warned_mac_collisions.add(collision_key)
                     _LOGGER.warning(
                         "Skipping MAC connection update for generator %s: %s",
                         device_id,
