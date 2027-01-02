@@ -30,7 +30,9 @@ from .models import ApparatusDetailsPropertyType
 from .models import ApparatusInfo
 from .models import ApparatusPropertyType
 from .models import ApparatusStatus
+from .models import ExerciseInterval
 from .models import GeneratorFuelType
+from .models import GeneratorTransferInterval
 from .models import Item
 from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
@@ -103,6 +105,19 @@ _OIL_LEVEL_KEYS: dict[str, str] = {
     "4": "fault",
 }
 
+_EXERCISE_INTERVAL_KEYS: dict[int, str] = {
+    int(ExerciseInterval.WEEKLY): "weekly",
+    int(ExerciseInterval.BIWEEKLY): "biweekly",
+    int(ExerciseInterval.MONTHLY): "monthly",
+}
+
+_TRANSFER_INTERVAL_KEYS: dict[int, str] = {
+    int(GeneratorTransferInterval.NEVER): "never",
+    int(GeneratorTransferInterval.THREE_MONTHS): "three_months",
+    int(GeneratorTransferInterval.SIX_MONTHS): "six_months",
+    int(GeneratorTransferInterval.TWELVE_MONTHS): "twelve_months",
+}
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
@@ -150,6 +165,7 @@ def sensors(item: Item) -> list[Type[GeneracEntity]]:
             SignalStrengthSensor,
             HoursUntilServiceSensor,
             NextMaintenanceDateSensor,
+            ExerciseScheduleSensor,
             LastEventSensor,
             RatedPowerSensor,
             WarrantyExpirationSensor,
@@ -1376,4 +1392,86 @@ class WarrantyExpirationSensor(GeneracEntity, SensorEntity):
         attrs["description"] = description
         attrs["start_date"] = start_date.isoformat() if start_date is not None else None
         attrs["duration"] = duration
+        return attrs
+
+
+def _clean_int(val: object) -> int | None:
+    """Return `val` if it is a non-boolean integer, otherwise None."""
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _clean_scalar(val: object) -> int | float | str | None:
+    """Return a JSON-safe scalar (int, finite float, or bounded non-empty str)."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, str):
+        cleaned = val.strip()
+        return cleaned[:_MAX_PROPERTY_TEXT_LENGTH] if cleaned else None
+    return None
+
+
+class ExerciseScheduleSensor(GeneracEntity, SensorEntity):
+    """Configured generator exercise schedule reported by Mobile Link."""
+
+    entity_key = "exercise_schedule"
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    options = ["weekly", "biweekly", "monthly", "not_set"]
+    _attr_icon = "mdi:calendar-sync"
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the exercise schedule interval enum key, or None if unavailable."""
+        schedule = self.item.exerciseSchedule
+        if schedule is None:
+            return None
+        if schedule.scheduleIsSet is False:
+            return "not_set"
+        if schedule.scheduleIsSet is not True:
+            return None
+        interval = _clean_int(schedule.interval)
+        if interval is None:
+            return None
+        return _EXERCISE_INTERVAL_KEYS.get(interval)
+
+    @property
+    def extra_state_attributes(self):
+        """Include raw exercise schedule parameters reported by Mobile Link."""
+        attrs = dict(super().extra_state_attributes)
+        schedule = self.item.exerciseSchedule
+        if schedule is None:
+            return attrs
+        interval = _clean_int(schedule.interval)
+        day = _clean_int(schedule.day)
+        time_utc = _clean_scalar(schedule.timeUtc)
+        attrs["schedule_is_set"] = (
+            schedule.scheduleIsSet if isinstance(schedule.scheduleIsSet, bool) else None
+        )
+        attrs["interval"] = (
+            _EXERCISE_INTERVAL_KEYS.get(interval) if interval is not None else None
+        )
+        attrs["interval_code"] = interval
+        attrs["day"] = day
+        attrs["time_utc"] = time_utc if isinstance(time_utc, str) else None
+        time_zone_offset = _clean_scalar(schedule.timeZoneOffset)
+        if time_zone_offset is not None:
+            attrs["time_zone_offset"] = time_zone_offset
+        duration = _clean_scalar(schedule.duration)
+        if duration is not None:
+            attrs["duration"] = duration
+        if isinstance(schedule.lowSpeedEnabled, bool):
+            attrs["low_speed_enabled"] = schedule.lowSpeedEnabled
+        if isinstance(schedule.smartExerciseEnabled, bool):
+            attrs["smart_exercise_enabled"] = schedule.smartExerciseEnabled
+        transfer_interval = _clean_int(schedule.transferInterval)
+        if transfer_interval is not None:
+            attrs["transfer_interval"] = _TRANSFER_INTERVAL_KEYS.get(transfer_interval)
+            attrs["transfer_interval_code"] = transfer_interval
         return attrs

@@ -293,6 +293,15 @@
       "exercise_minutes": {
         "name": "Varighet på testkjøring"
       },
+      "exercise_schedule": {
+        "name": "Plan for testkjøring",
+        "state": {
+          "weekly": "Ukentlig",
+          "biweekly": "Annenhver uke",
+          "monthly": "Månedlig",
+          "not_set": "Ikke angitt"
+        }
+      },
       "fuel_level": {
         "name": "Drivstoffnivå"
       },

@@ -11,6 +11,7 @@ uses `/api/v6`; we follow suit for futureproofing.
 import asyncio
 import json
 import logging
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from .auth import USER_AGENT_API
 from .const import ALLOWED_DEVICES
 from .const import API_BASE
 from .const import DEVICE_TYPE_GENERATOR
+from .const import EXERCISE_SCHEDULE_MIN_INTERVAL_SECONDS
 from .const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
 from .const import SPECIFICATIONS_MIN_INTERVAL_SECONDS
 from .const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -37,6 +39,7 @@ from .models import ApparatusDetail
 from .models import ApparatusInfo
 from .models import ApparatusProperty
 from .models import ApparatusWarranty
+from .models import ExerciseSchedule
 from .models import Item
 from .models import MaintenanceScheduleItem
 from .models import StatusHistoryEvent
@@ -49,6 +52,92 @@ _LOGGER: logging.Logger = logging.getLogger(__package__)
 def _is_http_success(status_code: int) -> bool:
     """Return True for any HTTP 2xx success status (200 OK, 202 Accepted, 204 No Content)."""
     return 200 <= status_code < 300
+
+
+def _opt_int(val: object) -> int | None:
+    """Return `val` if it is a non-boolean int, else None."""
+    return val if isinstance(val, int) and not isinstance(val, bool) else None
+
+
+def _opt_bool(val: object) -> bool | None:
+    """Return `val` if it is a bool, else None."""
+    return val if isinstance(val, bool) else None
+
+
+def _opt_str(val: object) -> str | None:
+    """Return `val` if it is a str, else None."""
+    return val if isinstance(val, str) else None
+
+
+def _opt_str_or_int(val: object) -> str | int | None:
+    """Return `val` if it is a str or non-boolean int, else None."""
+    if isinstance(val, str):
+        return val
+    return _opt_int(val)
+
+
+def _opt_scalar(val: object) -> int | float | str | None:
+    """Return `val` if it is a str or non-boolean finite int/float, else None."""
+    if isinstance(val, str):
+        return val
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    if isinstance(val, float) and math.isfinite(val):
+        return val
+    return None
+
+
+def _parse_exercise_schedule(payload: dict) -> ExerciseSchedule | None:
+    """Parse `/Apparatus/exercise/{id}` payload field-by-field.
+
+    Type mismatches on unused or unverified controller fields degrade only
+    that field to `None` rather than discarding the entire schedule. Returns
+    `None` if no schedule field parses to a valid value (so error or all-null
+    stub payloads do not overwrite a cached schedule).
+    """
+    schedule_is_set = _opt_bool(payload.get("scheduleIsSet"))
+    interval = _opt_int(payload.get("interval"))
+    day = _opt_int(payload.get("day"))
+    time_utc = _opt_str(payload.get("timeUtc"))
+    time_zone_offset = _opt_scalar(payload.get("timeZoneOffset"))
+    duration = _opt_scalar(payload.get("duration"))
+    low_speed_enabled = _opt_bool(payload.get("lowSpeedEnabled"))
+    smart_exercise_enabled = _opt_bool(payload.get("smartExerciseEnabled"))
+    transfer_interval = _opt_int(payload.get("transferInterval"))
+
+    if all(
+        value is None
+        for value in (
+            schedule_is_set,
+            interval,
+            day,
+            time_utc,
+            time_zone_offset,
+            duration,
+            low_speed_enabled,
+            smart_exercise_enabled,
+            transfer_interval,
+        )
+    ):
+        return None
+
+    return ExerciseSchedule(
+        apparatusId=_opt_int(payload.get("apparatusId")),
+        apparatusName=_opt_str(payload.get("apparatusName")),
+        apparatusPanelId=_opt_str_or_int(payload.get("apparatusPanelId")),
+        apparatusStatus=_opt_int(payload.get("apparatusStatus")),
+        isConnected=_opt_bool(payload.get("isConnected")),
+        scheduleIsSet=schedule_is_set,
+        interval=interval,
+        day=day,
+        timeUtc=time_utc,
+        timeZoneOffset=time_zone_offset,
+        statusLabel=_opt_str(payload.get("statusLabel")),
+        duration=duration,
+        lowSpeedEnabled=low_speed_enabled,
+        smartExerciseEnabled=smart_exercise_enabled,
+        transferInterval=transfer_interval,
+    )
 
 
 def _should_throttle_http_status(status_code: int | None) -> bool:
@@ -205,6 +294,9 @@ class GeneracApiClient:
         ] = _ThrottledDeviceCache(
             MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS, copy_value=list
         )
+        self._exercise_schedule_cache: _ThrottledDeviceCache[
+            ExerciseSchedule
+        ] = _ThrottledDeviceCache(EXERCISE_SCHEDULE_MIN_INTERVAL_SECONDS)
         self._specifications_cache: _ThrottledDeviceCache[
             ApparatusInfo
         ] = _ThrottledDeviceCache(SPECIFICATIONS_MIN_INTERVAL_SECONDS)
@@ -216,12 +308,17 @@ class GeneracApiClient:
         """Clear the maintenance details throttle for a generator so the next poll refreshes it."""
         self._maintenance_cache.invalidate(device_id)
 
+    def invalidate_exercise_schedule(self, device_id: str) -> None:
+        """Clear the exercise schedule throttle for a generator so the next poll refreshes it."""
+        self._exercise_schedule_cache.invalidate(device_id)
+
     async def async_get_data(self) -> dict[str, Item] | None:
         """Top-level entry point used by the coordinator."""
         data = await self.get_device_data()
         if isinstance(data, dict):
             await self._async_attach_status_history(data)
             await self._async_attach_maintenance_details(data)
+            await self._async_attach_exercise_schedule(data)
             await self._async_attach_specifications(data)
             await self._async_attach_warranty(data)
         return data
@@ -303,6 +400,35 @@ class GeneracApiClient:
             cached = self._maintenance_cache.get(device_id)
             if cached is not None:
                 item.maintenanceSchedule = cached
+
+    async def _async_attach_exercise_schedule(self, data: dict[str, Item]) -> None:
+        """Fetch and attach throttled exercise schedules for generators."""
+        self._exercise_schedule_cache.prune(set(data))
+
+        now = time.monotonic()
+        for device_id, item in data.items():
+            if item.apparatus.type != DEVICE_TYPE_GENERATOR:
+                continue
+            if item.apparatus.apparatusId is None:
+                continue
+
+            if self._exercise_schedule_cache.should_fetch(device_id, now):
+                gen = self._exercise_schedule_cache.generation(device_id)
+                schedule, should_throttle = await self._get_exercise_schedule_result(
+                    item.apparatus.apparatusId,
+                    allow_refresh=False,
+                )
+                self._exercise_schedule_cache.record_result(
+                    device_id,
+                    now,
+                    schedule,
+                    should_throttle=should_throttle,
+                    generation=gen,
+                )
+
+            cached = self._exercise_schedule_cache.get(device_id)
+            if cached is not None:
+                item.exerciseSchedule = cached
 
     async def _async_attach_specifications(self, data: dict[str, Item]) -> None:
         """Fetch and attach throttled technical specifications for generators."""
@@ -587,6 +713,60 @@ class GeneracApiClient:
                     apparatus_id,
                     ex,
                 )
+        return schedule, True
+
+    async def get_exercise_schedule(self, apparatus_id: int) -> ExerciseSchedule | None:
+        """Fetch the configured exercise schedule for a generator.
+
+        Returns `None` when the endpoint returns HTTP 204, an unsupported/non-200
+        status, a transient error, or a malformed payload so unsupported or
+        free-tier accounts do not break normal device polling.
+        """
+        schedule, _ = await self._get_exercise_schedule_result(apparatus_id)
+        return schedule
+
+    async def _get_exercise_schedule_result(
+        self,
+        apparatus_id: int,
+        *,
+        allow_refresh: bool = True,
+    ) -> tuple[ExerciseSchedule | None, bool]:
+        """Fetch exercise schedule and return `(schedule, should_throttle)`."""
+        endpoint = f"/Apparatus/exercise/{apparatus_id}"
+        try:
+            payload = await self.get_endpoint(endpoint, allow_refresh=allow_refresh)
+        except SessionExpiredException as ex:
+            _LOGGER.warning(
+                "Exercise schedule unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, _should_throttle_http_status(ex.status_code)
+        except (OSError, RuntimeError) as ex:
+            _LOGGER.warning(
+                "Exercise schedule unavailable for generator %s: %s",
+                apparatus_id,
+                ex,
+            )
+            return None, False
+
+        if payload is None:
+            return None, True
+        if not isinstance(payload, dict):
+            _LOGGER.warning(
+                "Unexpected exercise schedule payload for generator %s: %s",
+                apparatus_id,
+                type(payload).__name__,
+            )
+            return None, True
+
+        schedule = _parse_exercise_schedule(payload)
+        if schedule is None:
+            _LOGGER.warning(
+                "Malformed exercise schedule payload for generator %s",
+                apparatus_id,
+            )
+            return None, True
         return schedule, True
 
     async def get_specifications(self, apparatus_id: int) -> ApparatusInfo | None:

@@ -94,6 +94,7 @@ NEW_SUFFIXES = {
             "error_code",
             "hours_until_service",
             "next_maintenance_date",
+            "exercise_schedule",
             "last_event",
             "rated_power",
             "warranty_expiration",
@@ -301,6 +302,9 @@ async def test_upgrade_reuses_every_existing_registry_entry(hass: HomeAssistant)
         ),
         _unique_id(GENERATOR_ID, "next_maintenance_date"): (
             "sensor.generator_next_scheduled_maintenance"
+        ),
+        _unique_id(GENERATOR_ID, "exercise_schedule"): (
+            "sensor.generator_exercise_schedule"
         ),
         _unique_id(GENERATOR_ID, "last_event"): "sensor.generator_last_event",
         _unique_id(GENERATOR_ID, "rated_power"): "sensor.generator_rated_power",
@@ -857,7 +861,7 @@ def test_every_entity_class_declares_its_own_stable_key():
         and issubclass(obj, GeneracEntity)
         and obj is not GeneracEntity
     ]
-    assert len(classes) == 53
+    assert len(classes) == 54
     keys = {}
     for cls in classes:
         assert "entity_key" in vars(cls), cls.__name__

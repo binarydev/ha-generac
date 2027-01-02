@@ -67,6 +67,23 @@ class GeneratorFuelType(IntEnum):
     DIESEL = 2
 
 
+class ExerciseInterval(IntEnum):
+    """Mobile Link generator exercise interval codes."""
+
+    WEEKLY = 0
+    BIWEEKLY = 1
+    MONTHLY = 2
+
+
+class GeneratorTransferInterval(IntEnum):
+    """Mobile Link generator transfer switch test interval codes."""
+
+    NEVER = 0
+    THREE_MONTHS = 1
+    SIX_MONTHS = 2
+    TWELVE_MONTHS = 3
+
+
 class SubscriptionType(IntEnum):
     """Mobile Link subscription tier identifiers."""
 
@@ -308,11 +325,33 @@ class MaintenanceScheduleItem:
 
 
 @dataclass
+class ExerciseSchedule:
+    """Exercise schedule returned by `/Apparatus/exercise/{apparatusId}`."""
+
+    apparatusId: Optional[int] = None
+    apparatusName: Optional[str] = None
+    apparatusPanelId: Optional[str | int] = None
+    apparatusStatus: Optional[int] = None
+    isConnected: Optional[bool] = None
+    scheduleIsSet: Optional[bool] = None
+    interval: Optional[int] = None
+    day: Optional[int] = None
+    timeUtc: Optional[str] = None
+    timeZoneOffset: Optional[int | float | str] = None
+    statusLabel: Optional[str] = None
+    duration: Optional[int | float | str] = None
+    lowSpeedEnabled: Optional[bool] = None
+    smartExerciseEnabled: Optional[bool] = None
+    transferInterval: Optional[int] = None
+
+
+@dataclass
 class Item:
     apparatus: Apparatus
     apparatusDetail: ApparatusDetail
     empty: bool = False
     statusHistory: Optional[list[StatusHistoryEvent]] = None
     maintenanceSchedule: Optional[list[MaintenanceScheduleItem]] = None
+    exerciseSchedule: Optional[ExerciseSchedule] = None
     specifications: Optional[ApparatusInfo] = None
     warranty: Optional[ApparatusWarranty] = None

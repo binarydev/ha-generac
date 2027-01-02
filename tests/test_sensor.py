@@ -15,6 +15,7 @@ from custom_components.generac.models import ApparatusDetailsPropertyType
 from custom_components.generac.models import ApparatusInfo
 from custom_components.generac.models import ApparatusStatus
 from custom_components.generac.models import ApparatusWarranty
+from custom_components.generac.models import ExerciseSchedule
 from custom_components.generac.models import Item
 from custom_components.generac.models import MaintenanceScheduleItem
 from custom_components.generac.models import StatusHistoryEvent
@@ -35,6 +36,7 @@ from custom_components.generac.sensor import DeviceTypeSensor
 from custom_components.generac.sensor import ErrorCodeSensor
 from custom_components.generac.sensor import EstimatedRuntimeSensor
 from custom_components.generac.sensor import ExerciseMinutesSensor
+from custom_components.generac.sensor import ExerciseScheduleSensor
 from custom_components.generac.sensor import format_timestamp
 from custom_components.generac.sensor import FuelLevelSensor
 from custom_components.generac.sensor import FuelTypeSensor
@@ -1858,3 +1860,131 @@ def test_warranty_expiration_sensor():
     assert attrs["description"] is None
     assert attrs["start_date"] is None
     assert attrs["duration"] is None
+
+
+def test_exercise_schedule_sensor():
+    """ExerciseScheduleSensor maps intervals, exposes raw parameters, and sanitizes bad values."""
+    gen = get_mock_item(DEVICE_TYPE_GENERATOR, 1)
+    propane = get_mock_item(DEVICE_TYPE_PROPANE_MONITOR, 1)
+    assert ExerciseScheduleSensor in sensors(gen)
+    assert ExerciseScheduleSensor not in sensors(propane)
+
+    sensor = ExerciseScheduleSensor(MagicMock(), MagicMock(), "12345", gen)
+    assert sensor.entity_key == "exercise_schedule"
+    assert sensor.entity_category == EntityCategory.DIAGNOSTIC
+    assert sensor.entity_registry_enabled_default is True
+    assert sensor.device_class == SensorDeviceClass.ENUM
+    assert sensor.options == ["weekly", "biweekly", "monthly", "not_set"]
+    assert sensor.native_value is None
+    assert "schedule_is_set" not in sensor.extra_state_attributes
+
+    # Panel 21 weekly schedule
+    gen.exerciseSchedule = ExerciseSchedule(
+        apparatusId=12345,
+        apparatusPanelId="21",
+        scheduleIsSet=True,
+        interval=0,
+        day=1,
+        timeUtc="11:00:00",
+    )
+    assert sensor.native_value == "weekly"
+    attrs = sensor.extra_state_attributes
+    assert attrs["schedule_is_set"] is True
+    assert attrs["interval"] == "weekly"
+    assert attrs["interval_code"] == 0
+    assert attrs["day"] == 1
+    assert attrs["time_utc"] == "11:00:00"
+    assert "smart_exercise_enabled" not in attrs
+    assert "transfer_interval" not in attrs
+
+    # Biweekly and monthly with panel >= 23 fields
+    gen.exerciseSchedule = ExerciseSchedule(
+        scheduleIsSet=True,
+        interval=1,
+        day=4,
+        timeUtc=" 14:30:00 ",
+        timeZoneOffset=-5,
+        duration=12,
+        lowSpeedEnabled=True,
+        smartExerciseEnabled=False,
+        transferInterval=2,
+    )
+    assert sensor.native_value == "biweekly"
+    attrs = sensor.extra_state_attributes
+    assert attrs["interval"] == "biweekly"
+    assert attrs["interval_code"] == 1
+    assert attrs["day"] == 4
+    assert attrs["time_utc"] == "14:30:00"
+    assert attrs["time_zone_offset"] == -5
+    assert attrs["duration"] == 12
+    assert attrs["low_speed_enabled"] is True
+    assert attrs["smart_exercise_enabled"] is False
+    assert attrs["transfer_interval"] == "six_months"
+    assert attrs["transfer_interval_code"] == 2
+
+    gen.exerciseSchedule = ExerciseSchedule(
+        scheduleIsSet=True,
+        interval=2,
+        day=15,
+        timeUtc="16:00:00",
+        transferInterval=99,
+    )
+    assert sensor.native_value == "monthly"
+    attrs = sensor.extra_state_attributes
+    assert attrs["day"] == 15
+    assert attrs["transfer_interval"] is None
+    assert attrs["transfer_interval_code"] == 99
+
+    # scheduleIsSet=False reports not_set even if interval is present
+    gen.exerciseSchedule = ExerciseSchedule(
+        scheduleIsSet=False,
+        interval=0,
+        day=1,
+        timeUtc="11:00:00",
+    )
+    assert sensor.native_value == "not_set"
+    assert sensor.extra_state_attributes["schedule_is_set"] is False
+
+    # scheduleIsSet=None does not report "weekly" on a default interval=0
+    gen.exerciseSchedule = ExerciseSchedule(
+        scheduleIsSet=None,
+        interval=0,
+        day=0,
+        timeUtc=None,
+        timeZoneOffset=0,
+        duration=0,
+        lowSpeedEnabled=False,
+        transferInterval=0,
+    )
+    assert sensor.native_value is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["schedule_is_set"] is None
+    assert attrs["interval"] == "weekly"
+    assert attrs["interval_code"] == 0
+    assert attrs["time_zone_offset"] == 0
+    assert attrs["duration"] == 0
+    assert attrs["low_speed_enabled"] is False
+    assert attrs["transfer_interval"] == "never"
+    assert attrs["transfer_interval_code"] == 0
+
+    # Unknown interval, bool interval, and non-finite/blank/non-scalar optional fields
+    gen.exerciseSchedule = ExerciseSchedule(
+        scheduleIsSet=True,
+        interval=99,
+        day=True,
+        timeUtc="   ",
+        timeZoneOffset=float("nan"),
+        duration={"minutes": 12},
+    )
+    assert sensor.native_value is None
+    attrs = sensor.extra_state_attributes
+    assert attrs["interval"] is None
+    assert attrs["interval_code"] == 99
+    assert attrs["day"] is None
+    assert attrs["time_utc"] is None
+    assert "time_zone_offset" not in attrs
+    assert "duration" not in attrs
+
+    gen.exerciseSchedule = ExerciseSchedule(scheduleIsSet=True, interval=True)
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes["interval_code"] is None
