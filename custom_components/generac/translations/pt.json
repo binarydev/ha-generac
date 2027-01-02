@@ -293,6 +293,15 @@
       "exercise_minutes": {
         "name": "Duração do exercício"
       },
+      "exercise_schedule": {
+        "name": "Agenda de exercício",
+        "state": {
+          "weekly": "Semanal",
+          "biweekly": "Quinzenal",
+          "monthly": "Mensal",
+          "not_set": "Não definido"
+        }
+      },
       "fuel_level": {
         "name": "Nível de combustível"
       },

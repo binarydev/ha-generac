@@ -89,6 +89,7 @@ _REDACTED_KEYS = {
     "serialNumber",
     "apparatusId",
     "panelId",
+    "apparatusPanelId",
     "shortDeviceId",
     "deviceId",
     "address",

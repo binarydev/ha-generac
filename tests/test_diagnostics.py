@@ -8,6 +8,7 @@ from custom_components.generac.models import ApparatusDetail
 from custom_components.generac.models import ApparatusInfo
 from custom_components.generac.models import ApparatusProperty
 from custom_components.generac.models import ApparatusWarranty
+from custom_components.generac.models import ExerciseSchedule
 from custom_components.generac.models import Item
 
 
@@ -310,3 +311,42 @@ async def test_diagnostics_redacts_specifications_mac_and_serial_preserves_warra
         "SN-123",
     ):
         assert secret not in str(diagnostics)
+
+
+async def test_diagnostics_redacts_exercise_schedule_ids_and_preserves_schedule(hass):
+    """Exercise schedule redacts apparatusId/apparatusPanelId while keeping schedule fields."""
+    coordinator = MagicMock()
+    coordinator.data = {
+        "12345": Item(
+            apparatus=Apparatus(apparatusId=12345, serialNumber="SN-123"),
+            apparatusDetail=ApparatusDetail(apparatusId=12345),
+            exerciseSchedule=ExerciseSchedule(
+                apparatusId=12345,
+                apparatusName="Generator",
+                apparatusPanelId="PANEL-21-SECRET",
+                scheduleIsSet=True,
+                interval=0,
+                day=1,
+                timeUtc="11:00:00",
+                smartExerciseEnabled=True,
+                transferInterval=1,
+            ),
+        )
+    }
+    entry = MagicMock()
+    entry.entry_id = "test_entry_id"
+    hass.data = {"generac": {"test_entry_id": coordinator}}
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    schedule = diagnostics["data"]["device_0"]["exerciseSchedule"]
+    assert schedule["apparatusId"] == "REDACTED"
+    assert schedule["apparatusPanelId"] == "REDACTED"
+    assert schedule["scheduleIsSet"] is True
+    assert schedule["interval"] == 0
+    assert schedule["day"] == 1
+    assert schedule["timeUtc"] == "11:00:00"
+    assert schedule["smartExerciseEnabled"] is True
+    assert schedule["transferInterval"] == 1
+    assert "PANEL-21-SECRET" not in str(diagnostics)
+    assert "12345" not in str(diagnostics)

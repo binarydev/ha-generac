@@ -18,6 +18,7 @@ from custom_components.generac.const import API_BASE
 from custom_components.generac.const import DEVICE_TYPE_GENERATOR
 from custom_components.generac.const import DEVICE_TYPE_PROPANE_MONITOR
 from custom_components.generac.const import DEVICE_TYPE_UNKNOWN
+from custom_components.generac.const import EXERCISE_SCHEDULE_MIN_INTERVAL_SECONDS
 from custom_components.generac.const import MAINTENANCE_DETAILS_MIN_INTERVAL_SECONDS
 from custom_components.generac.const import SPECIFICATIONS_MIN_INTERVAL_SECONDS
 from custom_components.generac.const import STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -562,7 +563,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
         ],
     }
 
-    # Poll 1: initial fetch calls statusHistory, maintenanceDetails, specifications & warranty for generator only.
+    # Poll 1: initial fetch calls statusHistory, maintenanceDetails, exercise, specifications & warranty for generator only.
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
@@ -571,11 +572,12 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
+        _acm(AsyncMock(status=204)),
     ]
     res1 = await client.async_get_data()
     assert res1["1"].statusHistory[0].message == "Your generator is ready to run."
     assert res1["2"].statusHistory is None
-    assert mock_session.get.call_count == 7
+    assert mock_session.get.call_count == 8
 
     # Poll 2 (2 min later, same status): statusHistory skipped, cached value reused.
     now += 120.0
@@ -586,7 +588,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res2 = await client.async_get_data()
     assert res2["1"].statusHistory[0].message == "Your generator is ready to run."
-    assert mock_session.get.call_count == 10
+    assert mock_session.get.call_count == 11
 
     # Poll 3 (2 min later, apparatusStatus changed): immediate refetch.
     now += 120.0
@@ -598,7 +600,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res3 = await client.async_get_data()
     assert res3["1"].statusHistory[0].message == "Running due to Utility Loss"
-    assert mock_session.get.call_count == 14
+    assert mock_session.get.call_count == 15
 
     # Poll 4 (2 min later, eCodeLabel changed): immediate refetch.
     now += 120.0
@@ -610,7 +612,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res4 = await client.async_get_data()
     assert res4["1"].statusHistory[0].message == "Overcrank"
-    assert mock_session.get.call_count == 18
+    assert mock_session.get.call_count == 19
 
     # Poll 5 (after STATUS_HISTORY_MIN_INTERVAL_SECONDS, same state): periodic refetch.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -622,7 +624,7 @@ async def test_async_get_data_throttles_status_history_and_refetches_on_change(
     ]
     res5 = await client.async_get_data()
     assert res5["1"].statusHistory[0].eventOccurred == "2026-12-30T14:27:00.000Z"
-    assert mock_session.get.call_count == 22
+    assert mock_session.get.call_count == 23
 
     # Poll 6 (after interval, transient 204): keeps last cached history.
     now += STATUS_HISTORY_MIN_INTERVAL_SECONDS
@@ -691,11 +693,12 @@ async def test_async_get_data_retries_transient_once_and_throttles_4xx(
         ],
     }
 
-    # Poll 1: initial READY history (+ 204 for maintenanceDetails, specifications, warranty).
+    # Poll 1: initial READY history (+ 204 for maintenanceDetails, exercise, specifications, warranty).
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(_ok(hist_ready)),
+        _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
@@ -883,6 +886,7 @@ async def test_async_get_data_throttles_maintenance_details_and_refetches(
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(_ok(sched_1)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
         _acm(AsyncMock(status=204)),  # specifications
         _acm(AsyncMock(status=204)),  # warranty
     ]
@@ -931,6 +935,7 @@ async def test_async_get_data_throttles_maintenance_details_and_refetches(
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
     ]
     res5 = await client.async_get_data()
     assert res5["1"].maintenanceSchedule[0].type == "Inspect battery"
@@ -943,6 +948,7 @@ async def test_async_get_data_throttles_maintenance_details_and_refetches(
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(_ok({"maintenanceSchedule": []})),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
     ]
     res5b = await client.async_get_data()
     assert res5b["1"].maintenanceSchedule == []
@@ -1040,6 +1046,7 @@ async def test_maintenance_details_transient_retry_and_4xx_throttling(
         _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(err_503),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
         _acm(AsyncMock(status=204)),  # specifications
         _acm(AsyncMock(status=204)),  # warranty
     ]
@@ -1071,6 +1078,7 @@ async def test_maintenance_details_transient_retry_and_4xx_throttling(
         _acm(_ok({"name": "Gen 1", "hasMaintenanceAlert": False})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(AsyncMock(status=401)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
     ]
     await client.async_get_data()
     mock_auth.force_refresh.assert_not_awaited()
@@ -1321,6 +1329,7 @@ async def test_async_get_data_specs_and_warranty_independent_caching_and_throttl
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
         _acm(_ok(specs_v1)),  # specifications
         _acm(err_404),  # warranty
     ]
@@ -1350,6 +1359,7 @@ async def test_async_get_data_specs_and_warranty_independent_caching_and_throttl
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
         _acm(err_503),  # specifications (transient -> retries once)
         _acm(_ok(warranty_v1)),  # warranty
     ]
@@ -1377,6 +1387,7 @@ async def test_async_get_data_specs_and_warranty_independent_caching_and_throttl
         _acm(_ok({"name": "Tank 1"})),
         _acm(AsyncMock(status=204)),  # statusHistory
         _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=204)),  # exercise
         _acm(AsyncMock(status=204)),  # specifications
         _acm(AsyncMock(status=401)),  # warranty
     ]
@@ -1424,11 +1435,12 @@ async def test_status_history_cache_retries_408_copies_and_accepts_empty_list(
     err_408.text = AsyncMock(return_value="Request Timeout")
 
     # Poll 1: initial HTTP 408 does not throttle, so Poll 2 retries
-    # (+ 204 for maintenanceDetails, specifications, and warranty so they throttle).
+    # (+ 204 for maintenanceDetails, exercise, specifications, and warranty so they throttle).
     mock_session.get.side_effect = [
         _acm(_ok(apparatus_list)),
         _acm(_ok({"name": "Gen 1", "apparatusStatus": 1, "eCodeLabel": None})),
         _acm(err_408),
+        _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
         _acm(AsyncMock(status=204)),
@@ -1512,3 +1524,260 @@ async def test_status_history_cache_retries_408_copies_and_accepts_empty_list(
     res7 = await client.async_get_data()
     assert res7["1"].statusHistory == []
     assert mock_session.get.call_count == calls_after_second_408 + 2
+
+
+async def test_get_exercise_schedule_success_and_error_isolation(
+    client, mock_session, mock_auth
+):
+    """get_exercise_schedule parses valid payloads and isolates 204/4xx/5xx/malformed errors."""
+    payload = {
+        "apparatusId": 123456,
+        "apparatusName": "Generator",
+        "apparatusPanelId": "21",
+        "apparatusStatus": 1,
+        "isConnected": True,
+        "scheduleIsSet": True,
+        "interval": 0,
+        "day": 1,
+        "timeUtc": "11:00:00",
+        "timeZoneOffset": None,
+        "statusLabel": "Ready to run",
+        "duration": None,
+        "lowSpeedEnabled": None,
+        "smartExerciseEnabled": None,
+        "transferInterval": None,
+    }
+    mock_session.get.return_value = _acm(_ok(payload))
+    schedule = await client.get_exercise_schedule(123456)
+    assert schedule is not None
+    assert schedule.scheduleIsSet is True
+    assert schedule.interval == 0
+    assert schedule.day == 1
+    assert schedule.timeUtc == "11:00:00"
+    assert mock_session.get.call_args.args[0] == f"{API_BASE}/Apparatus/exercise/123456"
+
+    # HTTP 204 -> None, throttled
+    mock_session.get.return_value = _acm(AsyncMock(status=204))
+    res, should_throttle = await client._get_exercise_schedule_result(123456)
+    assert res is None
+    assert should_throttle is True
+
+    # Non-dict JSON -> None, throttled
+    mock_session.get.return_value = _acm(_ok(["unexpected"]))
+    res, should_throttle = await client._get_exercise_schedule_result(123456)
+    assert res is None
+    assert should_throttle is True
+
+    # Dict with no valid schedule values (even with apparatusId) -> None, throttled
+    for stub in (
+        {"error": "unsupported"},
+        {"apparatusId": 123456, "error": "temporarily unavailable"},
+        {"apparatusId": 123456, "scheduleIsSet": None, "interval": None},
+        {"scheduleIsSet": "true", "interval": "weekly"},
+    ):
+        mock_session.get.return_value = _acm(_ok(stub))
+        res, should_throttle = await client._get_exercise_schedule_result(123456)
+        assert res is None, stub
+        assert should_throttle is True
+
+    # Legitimate unset schedule (scheduleIsSet=False) is preserved
+    mock_session.get.return_value = _acm(
+        _ok({"apparatusId": 123456, "scheduleIsSet": False})
+    )
+    res, should_throttle = await client._get_exercise_schedule_result(123456)
+    assert should_throttle is True
+    assert res is not None
+    assert res.scheduleIsSet is False
+
+    # Partial/mismatched field types degrade only those fields instead of dropping the schedule
+    mock_session.get.return_value = _acm(
+        _ok(
+            {
+                "apparatusId": 123456,
+                "apparatusPanelId": 23,
+                "apparatusStatus": "Ready",
+                "isConnected": 1,
+                "scheduleIsSet": True,
+                "interval": 1,
+                "day": 3,
+                "timeUtc": "14:00:00",
+                "timeZoneOffset": -5,
+                "duration": 12.5,
+                "lowSpeedEnabled": False,
+                "smartExerciseEnabled": True,
+                "transferInterval": 2,
+            }
+        )
+    )
+    res, should_throttle = await client._get_exercise_schedule_result(123456)
+    assert should_throttle is True
+    assert res is not None
+    assert res.apparatusPanelId == 23
+    assert res.apparatusStatus is None
+    assert res.isConnected is None
+    assert res.interval == 1
+    assert res.timeZoneOffset == -5
+    assert res.duration == 12.5
+    assert res.lowSpeedEnabled is False
+    assert res.smartExerciseEnabled is True
+    assert res.transferInterval == 2
+
+    # String scalar and non-finite float filtering in _opt_scalar
+    mock_session.get.return_value = _acm(
+        _ok(
+            {
+                "scheduleIsSet": True,
+                "timeZoneOffset": "-05:00",
+                "duration": float("nan"),
+            }
+        )
+    )
+    res, should_throttle = await client._get_exercise_schedule_result(123456)
+    assert should_throttle is True
+    assert res is not None
+    assert res.timeZoneOffset == "-05:00"
+    assert res.duration is None
+
+    # HTTP 403 -> None, throttled immediately without token refresh
+    err_403 = AsyncMock(status=403)
+    err_403.text = AsyncMock(return_value="Forbidden")
+    mock_session.get.return_value = _acm(err_403)
+    res, should_throttle = await client._get_exercise_schedule_result(
+        123456, allow_refresh=False
+    )
+    assert res is None
+    assert should_throttle is True
+    mock_auth.force_refresh.assert_not_awaited()
+
+    # HTTP 503 -> None, transient (retry allowed)
+    err_503 = AsyncMock(status=503)
+    err_503.text = AsyncMock(return_value="Unavailable")
+    mock_session.get.return_value = _acm(err_503)
+    res, should_throttle = await client._get_exercise_schedule_result(
+        123456, allow_refresh=False
+    )
+    assert res is None
+    assert should_throttle is False
+
+    # Transport OSError -> None, transient (retry allowed)
+    mock_session.get.side_effect = OSError("connection reset")
+    res, should_throttle = await client._get_exercise_schedule_result(
+        123456, allow_refresh=False
+    )
+    assert res is None
+    assert should_throttle is False
+
+
+async def test_async_get_data_exercise_schedule_caching_invalidation_and_pruning(
+    client, mock_session, mock_auth, monkeypatch
+):
+    """Exercise schedule is cached on a 6h cadence, invalidated on demand, and pruned."""
+    now = 20000.0
+    monkeypatch.setattr(api_module.time, "monotonic", lambda: now)
+
+    apparatus_list = [
+        {"apparatusId": 1, "name": "Gen 1", "type": DEVICE_TYPE_GENERATOR},
+        {"apparatusId": 2, "name": "Tank 1", "type": DEVICE_TYPE_PROPANE_MONITOR},
+    ]
+    sched_v1 = {
+        "apparatusId": 1,
+        "scheduleIsSet": True,
+        "interval": 0,
+        "day": 1,
+        "timeUtc": "11:00:00",
+    }
+    sched_v2 = {
+        "apparatusId": 1,
+        "scheduleIsSet": True,
+        "interval": 1,
+        "day": 3,
+        "timeUtc": "15:00:00",
+        "smartExerciseEnabled": True,
+        "transferInterval": 2,
+    }
+
+    # Poll 1: initial fetch attaches exerciseSchedule for generator only.
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(_ok(sched_v1)),  # exercise
+        _acm(AsyncMock(status=204)),  # specifications
+        _acm(AsyncMock(status=204)),  # warranty
+    ]
+    res1 = await client.async_get_data()
+    assert res1["1"].exerciseSchedule is not None
+    assert res1["1"].exerciseSchedule.interval == 0
+    assert res1["2"].exerciseSchedule is None
+
+    # Poll 2 (10 min later): exercise endpoint skipped, cached schedule reused.
+    now += 600.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res2 = await client.async_get_data()
+    assert res2["1"].exerciseSchedule.interval == 0
+
+    # Poll 3 (explicit invalidation): immediate refetch.
+    client.invalidate_exercise_schedule("1")
+    now += 60.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(_ok(sched_v2)),  # exercise
+    ]
+    res3 = await client.async_get_data()
+    assert res3["1"].exerciseSchedule.interval == 1
+    assert res3["1"].exerciseSchedule.smartExerciseEnabled is True
+    assert res3["1"].exerciseSchedule.transferInterval == 2
+
+    # Poll 4 (after 6 hours, 401): throttles without refreshing token and keeps cached value.
+    now += EXERCISE_SCHEDULE_MIN_INTERVAL_SECONDS
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+        _acm(AsyncMock(status=204)),  # statusHistory
+        _acm(AsyncMock(status=204)),  # maintenanceDetails
+        _acm(AsyncMock(status=401)),  # exercise
+    ]
+    res4 = await client.async_get_data()
+    mock_auth.force_refresh.assert_not_awaited()
+    assert res4["1"].exerciseSchedule.interval == 1
+    calls_after_401 = mock_session.get.call_count
+
+    # Poll 4b (2 min later): exercise endpoint stays throttled after 401.
+    now += 120.0
+    mock_session.get.side_effect = [
+        _acm(_ok(apparatus_list)),
+        _acm(_ok({"name": "Gen 1"})),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res4b = await client.async_get_data()
+    assert res4b["1"].exerciseSchedule.interval == 1
+    assert mock_session.get.call_count == calls_after_401 + 3
+
+    # Poll 5 (generator removed): prunes stale exercise cache entry.
+    mock_session.get.side_effect = [
+        _acm(_ok([apparatus_list[1]])),
+        _acm(_ok({"name": "Tank 1"})),
+    ]
+    res5 = await client.async_get_data()
+    assert list(res5) == ["2"]
+    assert client._exercise_schedule_cache._entries == {}
+
+
+async def test_attach_exercise_schedule_skips_generator_without_apparatus_id(client):
+    """Generators missing apparatusId are skipped without calling the API."""
+    item = Item(
+        apparatus=Apparatus(apparatusId=None, type=DEVICE_TYPE_GENERATOR),
+        apparatusDetail=ApparatusDetail(apparatusStatus=1),
+    )
+    await client._async_attach_exercise_schedule({"none": item})
+    assert item.exerciseSchedule is None
+    assert client._exercise_schedule_cache._entries == {}

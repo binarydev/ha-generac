@@ -293,6 +293,15 @@
       "exercise_minutes": {
         "name": "Exercise Duration"
       },
+      "exercise_schedule": {
+        "name": "Exercise Schedule",
+        "state": {
+          "weekly": "Weekly",
+          "biweekly": "Biweekly",
+          "monthly": "Monthly",
+          "not_set": "Not Set"
+        }
+      },
       "fuel_level": {
         "name": "Fuel Level"
       },
